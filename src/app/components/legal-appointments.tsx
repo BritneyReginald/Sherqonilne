@@ -481,16 +481,14 @@ export function LegalAppointments({ employeeId }: LegalAppointmentsProps) {
                     <span>Export Register</span>
                   </button>
 
-                  {!isClient && (
-                    <button
-                      onClick={() => setShowAddModal(true)}
-                      className="flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium"
-                      style={{ backgroundColor: "#3B82F6", color: "white" }}
-                    >
-                      <Plus className="size-4" />
-                      <span>Add Appointment</span>
-                    </button>
-                  )}
+                  <button
+                    onClick={() => setShowAddModal(true)}
+                    className="flex items-center gap-2 px-4 py-2.5 rounded-lg text-sm font-medium"
+                    style={{ backgroundColor: "#3B82F6", color: "white" }}
+                  >
+                    <Plus className="size-4" />
+                    <span>Add Appointment</span>
+                  </button>
                 </div>
               </div>
             </div>

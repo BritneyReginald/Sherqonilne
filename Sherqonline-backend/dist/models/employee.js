@@ -30,19 +30,20 @@ const siteResolver_1 = require("./siteResolver");
  */
 const EMPLOYEES_WITH_COMPLIANCE_SQL = `
   WITH legal AS (
-    SELECT e.id AS employee_id,
-           la.end_date, la.status, la.signature_data, la.document_blob_name
-    FROM legal_appointments la
-    JOIN employees e
-      ON e.id = la.employee_id
-      OR (la.employee_id IS NULL AND e.employee_number = la.employee_number)
-  ),
-  training AS (
-    SELECT DISTINCT ON (employee_id, certificate_name)
-      employee_id, expiry_date
-    FROM training_records
-    ORDER BY employee_id, certificate_name, expiry_date DESC, id DESC
-  ),
+  SELECT e.id AS employee_id, la.end_date, la.status, la.signature_data, la.document_blob_name
+  FROM legal_appointments la
+  JOIN employees e
+    ON e.id = la.employee_id
+    OR (la.employee_id IS NULL AND e.employee_number = la.employee_number)
+  WHERE la.deleted_at IS NULL
+),
+training AS (
+  SELECT DISTINCT ON (employee_id, certificate_name)
+    employee_id, expiry_date
+  FROM training_records
+  WHERE deleted_at IS NULL
+  ORDER BY employee_id, certificate_name, expiry_date DESC, id DESC
+),
   medical AS (
     SELECT DISTINCT ON (employee_id)
       employee_id, expiry_date
@@ -204,8 +205,10 @@ const createEmployee = async (employee) => {
     }
 };
 exports.createEmployee = createEmployee;
-const getEmployees = async () => {
-    const result = await db_1.default.query(`${EMPLOYEES_WITH_COMPLIANCE_SQL} ORDER BY e.id`);
+const getEmployees = async (siteIds) => {
+    const result = siteIds
+        ? await db_1.default.query(`${EMPLOYEES_WITH_COMPLIANCE_SQL} WHERE e.site_id = ANY($1::int[]) ORDER BY e.id`, [siteIds])
+        : await db_1.default.query(`${EMPLOYEES_WITH_COMPLIANCE_SQL} ORDER BY e.id`);
     return result.rows.map(applyCompliance);
 };
 exports.getEmployees = getEmployees;

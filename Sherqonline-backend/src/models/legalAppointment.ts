@@ -73,10 +73,12 @@ export const getLegalAppointmentById = async (id: number) => {
 export const getLegalAppointments = async (siteIds?: number[]) => {
   const result = siteIds
     ? await pool.query(
-        "SELECT * FROM legal_appointments WHERE site_id = ANY($1::int[]) ORDER BY id DESC",
+        "SELECT * FROM legal_appointments WHERE deleted_at IS NULL AND site_id = ANY($1::int[]) ORDER BY id DESC",
         [siteIds],
       )
-    : await pool.query("SELECT * FROM legal_appointments ORDER BY id DESC");
+    : await pool.query(
+        "SELECT * FROM legal_appointments WHERE deleted_at IS NULL ORDER BY id DESC",
+      );
   return result.rows;
 };
 
@@ -229,15 +231,32 @@ export const updateLegalAppointment = async (
   return getLegalAppointmentById(id);
 };
 
-export const deleteLegalAppointment = async (id: number) => {
-  const result = await pool.query(
-    `
-    DELETE FROM legal_appointments
-    WHERE id = $1
-    RETURNING id, document_blob_name
-    `,
+
+export const softDeleteLegalAppointment = async (
+  id: number,
+  userId: number | null,
+) => {
+  const r = await pool.query(
+    `UPDATE legal_appointments SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
+      WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
+    [id, userId],
+  );
+  return r.rows[0];
+};
+
+export const getArchivedLegalAppointments = async () => {
+  const r = await pool.query(
+    `SELECT id, employee_name, employee_number, appointment_type, site_name, deleted_at
+       FROM legal_appointments WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC`,
+  );
+  return r.rows;
+};
+
+export const restoreLegalAppointment = async (id: number) => {
+  const r = await pool.query(
+    `UPDATE legal_appointments SET deleted_at = NULL, deleted_by = NULL, updated_at = NOW()
+      WHERE id = $1 AND deleted_at IS NOT NULL RETURNING id`,
     [id],
   );
-
-  return result.rows[0];
+  return r.rows[0];
 };

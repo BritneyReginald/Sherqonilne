@@ -21,10 +21,12 @@ router.param("id", (0, siteScope_1.scopeByIdParam)((0, siteScope_1.lookupSite)("
 // Read
 router.get("/", legalAppointmentController_1.getAllLegalAppointments);
 router.get("/:id", legalAppointmentController_1.getLegalAppointment);
+router.get("/archived", (0, authMiddleware_1.authorize)("rss_staff"), legalAppointmentController_1.listArchivedLegalAppointments); // above "/:id"
 // Create: employee must be on the caller's site, and the site is forced.
 router.post("/", (0, clientGuards_1.requireEmployeeInScope)("employeeId"), clientGuards_1.forceClientSite, legalAppointmentController_1.addLegalAppointment);
 // Update (renew, e-signature, ...): can't be re-pointed at another site/employee.
 router.patch("/:id", (req, res, next) => (0, clientGuards_1.requireEmployeeInScope)("employeeId", { optional: true })(req, res, next), clientGuards_1.forceClientSite, legalAppointmentController_1.editLegalAppointment);
 router.post("/:id/document", upload.single("document"), legalAppointmentController_1.uploadLegalAppointmentDocumentController);
+router.post("/:id/restore", (0, authMiddleware_1.authorize)("rss_staff"), legalAppointmentController_1.restoreLegalAppointmentController);
 router.delete("/:id", legalAppointmentController_1.deleteLegalAppointmentController);
 exports.default = router;

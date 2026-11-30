@@ -8,6 +8,8 @@ import {
   editLegalAppointment,
   deleteLegalAppointmentController,
   uploadLegalAppointmentDocumentController,
+  listArchivedLegalAppointments,
+  restoreLegalAppointmentController,
 } from "../controllers/legalAppointmentController";
 
 import {
@@ -42,6 +44,7 @@ router.param(
 // Read
 router.get("/", getAllLegalAppointments);
 router.get("/:id", getLegalAppointment);
+router.get("/archived", authorize("rss_staff"), listArchivedLegalAppointments); // above "/:id"
 
 // Create: employee must be on the caller's site, and the site is forced.
 router.post(
@@ -65,6 +68,7 @@ router.post(
   uploadLegalAppointmentDocumentController,
 );
 
+router.post("/:id/restore", authorize("rss_staff"), restoreLegalAppointmentController);
 router.delete("/:id", deleteLegalAppointmentController);
 
 export default router;

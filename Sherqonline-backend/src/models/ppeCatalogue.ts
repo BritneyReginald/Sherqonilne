@@ -23,7 +23,7 @@ const httpError = (status: number, message: string) =>
 // the plain column for items without sizes.
 const SELECT_ITEM = `
   SELECT
-    i.id, i.item_name, i.category, i.size_type,
+    i.id, i.item_name, i.category, i.size_type, i.site_id,
     i.replacement_days, i.min_stock_level,
     CASE WHEN i.size_type = 'none'
       THEN i.stock_level
@@ -43,19 +43,31 @@ export async function createCatalogueItem(data: CatalogueItemInput) {
        (item_name, category, size_type, replacement_days, stock_level, min_stock_level)
      VALUES ($1,$2,$3,$4,0,$5)
      RETURNING id`,
-    [data.itemName, data.category, data.sizeType, data.replacementDays, data.minStockLevel],
+    [
+      data.itemName,
+      data.category,
+      data.sizeType,
+      data.replacementDays,
+      data.minStockLevel,
+    ],
   );
   return getCatalogueItemById(result.rows[0].id);
 }
 
-export async function getCatalogueItems(category?: string) {
-  const values: any[] = [];
-  let where = "";
+export async function getCatalogueItems(
+  siteId: number | null,
+  category?: string,
+) {
+  const values: any[] = [siteId];
+  let where = "WHERE i.site_id IS NOT DISTINCT FROM $1::int";
   if (category && category !== "All Categories") {
     values.push(category);
-    where = "WHERE i.category = $1";
+    where += " AND i.category = $2";
   }
-  const result = await pool.query(`${SELECT_ITEM} ${where} ORDER BY i.item_name ASC`, values);
+  const result = await pool.query(
+    `${SELECT_ITEM} ${where} ORDER BY i.item_name ASC`,
+    values,
+  );
   return result.rows;
 }
 
@@ -64,7 +76,10 @@ export async function getCatalogueItemById(id: number) {
   return result.rows[0] || null;
 }
 
-export async function updateCatalogueItem(id: number, data: Partial<CatalogueItemInput>) {
+export async function updateCatalogueItem(
+  id: number,
+  data: Partial<CatalogueItemInput>,
+) {
   const existing = await pool.query(
     `SELECT size_type FROM ppe_catalogue_items WHERE id = $1`,
     [id],
@@ -78,7 +93,10 @@ export async function updateCatalogueItem(id: number, data: Partial<CatalogueIte
       [id],
     );
     if (held.rows[0].n > 0) {
-      throw httpError(400, "Can't change the size type while there is stock in the current sizes. Set those counts to 0 first.");
+      throw httpError(
+        400,
+        "Can't change the size type while there is stock in the current sizes. Set those counts to 0 first.",
+      );
     }
     await pool.query(`DELETE FROM ppe_item_sizes WHERE item_id = $1`, [id]);
   }
@@ -151,7 +169,10 @@ async function applyStockWithClient(
       );
     } else {
       if (!entry.size || !SIZE_TYPES[sizeType].includes(entry.size)) {
-        throw httpError(400, `"${entry.size}" is not a valid size for this item.`);
+        throw httpError(
+          400,
+          `"${entry.size}" is not a valid size for this item.`,
+        );
       }
       await client.query(
         `INSERT INTO ppe_item_sizes (item_id, size, quantity)
@@ -166,9 +187,15 @@ async function applyStockWithClient(
 
 // Stock in by dropdown choice. `itemName` must be one of PPE_TYPES. The catalogue row
 // is created on first use (category + sizing come from PPE_TYPES, never from the client).
-export async function stockByName(itemName: string, mode: "add" | "set", entries: StockEntry[]) {
+export async function stockByName(
+  itemName: string,
+  mode: "add" | "set",
+  entries: StockEntry[],
+  siteId: number | null,
+) {
   const type = PPE_TYPES.find((t) => t.name === itemName);
-  if (!type) throw httpError(400, "Unknown PPE item. Choose one from the list.");
+  if (!type)
+    throw httpError(400, "Unknown PPE item. Choose one from the list.");
 
   const client = await pool.connect();
   let itemId: number;
@@ -176,11 +203,12 @@ export async function stockByName(itemName: string, mode: "add" | "set", entries
     await client.query("BEGIN");
     const up = await client.query(
       `INSERT INTO ppe_catalogue_items
-         (item_name, category, size_type, replacement_days, stock_level, min_stock_level)
-       VALUES ($1,$2,$3,180,0,0)
-       ON CONFLICT (item_name) DO UPDATE SET item_name = EXCLUDED.item_name
+         (item_name, category, size_type, replacement_days, stock_level, min_stock_level, site_id)
+       VALUES ($1,$2,$3,180,0,0,$4)
+       ON CONFLICT ((COALESCE(site_id, 0)), item_name)
+       DO UPDATE SET item_name = EXCLUDED.item_name
        RETURNING id`,
-      [type.name, type.category, type.sizeType],
+      [type.name, type.category, type.sizeType, siteId],
     );
     itemId = up.rows[0].id;
     await applyStockWithClient(client, itemId, mode, entries);
@@ -209,7 +237,8 @@ export async function decrementStockWithClient(
        RETURNING *`,
       [itemId, size, quantity],
     );
-    if (!res.rows[0]) throw httpError(400, `Not enough stock for size ${size}.`);
+    if (!res.rows[0])
+      throw httpError(400, `Not enough stock for size ${size}.`);
     return res.rows[0];
   }
   const res = await client.query(

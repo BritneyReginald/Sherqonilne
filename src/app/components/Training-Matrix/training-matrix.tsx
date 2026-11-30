@@ -8,6 +8,7 @@ import {
   Filter,
   ShieldCheck,
   Loader2,
+  Pencil,
 } from "lucide-react";
 import { ConfirmDeactivationModal } from "../confirm-deactivation-modal";
 import { AlertBanner } from "../alert-banner";
@@ -19,6 +20,8 @@ import {
   EmployeeOption,
 } from "./add-training-record-modal";
 import { useAuth } from "../../contexts/auth-context";
+import { SearchInput } from "../search-input";
+import { EditTrainingRecordModal } from "./edit-training-record-modal";
 
 interface TrainingMatrixProps {
   employeeId?: string;
@@ -81,6 +84,10 @@ export function TrainingMatrix({ employeeId }: TrainingMatrixProps) {
     null,
   );
   const [fetchingFileId, setFetchingFileId] = useState<number | null>(null);
+  const [search, setSearch] = useState("");
+  const [editingRecord, setEditingRecord] = useState<TrainingRecord | null>(
+    null,
+  );
 
   useEffect(() => {
     fetchAll();
@@ -90,10 +97,7 @@ export function TrainingMatrix({ employeeId }: TrainingMatrixProps) {
     setIsLoading(true);
     setLoadError(null);
     try {
-      await Promise.all([
-        fetchRecords(),
-        isClient ? Promise.resolve() : fetchEmployees(),
-      ]);
+      await Promise.all([fetchRecords(), fetchEmployees()]);
     } catch (error) {
       console.error("Error loading training records:", error);
       setLoadError(
@@ -159,6 +163,19 @@ export function TrainingMatrix({ employeeId }: TrainingMatrixProps) {
       record.employeeId !== selectedEmployee
     )
       return false;
+
+    const q = search.trim().toLowerCase();
+    if (
+      q &&
+      ![
+        record.employeeName,
+        record.employeeId,
+        record.certificateName,
+        record.provider,
+      ].some((v) => (v ?? "").toLowerCase().includes(q))
+    )
+      return false;
+
     if (selectedSite !== "All Sites" && record.siteLocation !== selectedSite)
       return false;
 
@@ -202,30 +219,35 @@ export function TrainingMatrix({ employeeId }: TrainingMatrixProps) {
 
   const handleConfirmArchive = async () => {
     if (!selectedRecord) return;
-
     try {
       const response = await fetch(
         `${API_URL}/training-records/${selectedRecord.id}`,
-        {
-          method: "DELETE",
-        },
+        { method: "DELETE" },
       );
       if (!response.ok) throw new Error("Failed to delete training record");
-
-      moveToRecycleBin({
-        id: String(selectedRecord.id),
-        name: selectedRecord.certificateName,
-        type: "Training Record",
-        data: selectedRecord,
-        deletedAt: new Date().toISOString(),
-      });
-
       setRecords((prev) => prev.filter((r) => r.id !== selectedRecord.id));
     } catch (error) {
       console.error("Error archiving training record:", error);
     } finally {
       setSelectedRecord(null);
     }
+  };
+
+  const handleEditTraining = async (formData: FormData) => {
+    if (!editingRecord) return;
+    const response = await fetch(
+      `${API_URL}/training-records/${editingRecord.id}`,
+      {
+        method: "PATCH",
+        body: formData,
+      },
+    );
+    if (!response.ok) {
+      const errBody = await response.json().catch(() => ({}));
+      throw new Error(errBody.error || "Failed to update training record");
+    }
+    await fetchRecords();
+    setEditingRecord(null);
   };
 
   const handleAddTraining = async (formData: FormData) => {
@@ -307,22 +329,24 @@ export function TrainingMatrix({ employeeId }: TrainingMatrixProps) {
 
             <div className="flex items-center gap-3 mb-6">
               <Filter className="size-5" style={{ color: "#94A3B8" }} />
-              <select
-                value={selectedSite}
-                onChange={(e) => setSelectedSite(e.target.value)}
-                className="px-4 py-2.5 rounded-lg text-sm appearance-none cursor-pointer"
-                style={{
-                  backgroundColor: "#1E293B",
-                  color: "#F8FAFC",
-                  border: "none",
-                }}
-              >
-                {sites.map((site) => (
-                  <option key={site} value={site}>
-                    {site}
-                  </option>
-                ))}
-              </select>
+              {!isClient && (
+                <select
+                  value={selectedSite}
+                  onChange={(e) => setSelectedSite(e.target.value)}
+                  className="px-4 py-2.5 rounded-lg text-sm appearance-none cursor-pointer"
+                  style={{
+                    backgroundColor: "#1E293B",
+                    color: "#F8FAFC",
+                    border: "none",
+                  }}
+                >
+                  {sites.map((site) => (
+                    <option key={site} value={site}>
+                      {site}
+                    </option>
+                  ))}
+                </select>
+              )}
               <select
                 value={selectedStatus}
                 onChange={(e) => setSelectedStatus(e.target.value)}
@@ -356,6 +380,12 @@ export function TrainingMatrix({ employeeId }: TrainingMatrixProps) {
                   </option>
                 ))}
               </select>
+
+              <SearchInput
+                value={search}
+                onChange={setSearch}
+                placeholder="Search employee, certificate or provider…"
+              />
             </div>
 
             <div className="grid grid-cols-5 gap-4">
@@ -596,21 +626,40 @@ export function TrainingMatrix({ employeeId }: TrainingMatrixProps) {
                                 <span className="text-gray-400">None</span>
                               )}
                             </td>
-                            <td className="px-6 py-4">
-                              <button
-                                onClick={() => handleDeleteClick(record)}
-                                className="p-2 rounded hover:bg-opacity-20 transition-colors"
-                                style={{
-                                  backgroundColor: "rgba(255, 255, 255, 0.1)",
-                                }}
-                                aria-label="Archive record"
-                              >
-                                <Trash2
-                                  className="size-4"
-                                  style={{ color: "var(--compliance-danger)" }}
-                                />
-                              </button>
-                            </td>
+
+                            <div className="flex gap-2">
+                              <td className="px-6 py-4">
+                                <button
+                                  onClick={() => setEditingRecord(record)}
+                                  className="p-2 rounded"
+                                  style={{
+                                    backgroundColor: "rgba(255,255,255,0.1)",
+                                  }}
+                                  aria-label="Edit record"
+                                  title="Edit"
+                                >
+                                  <Pencil
+                                    className="size-4"
+                                    style={{ color: "#94A3B8" }}
+                                  />
+                                </button>
+                                <button
+                                  onClick={() => handleDeleteClick(record)}
+                                  className="p-2 rounded hover:bg-opacity-20 transition-colors"
+                                  style={{
+                                    backgroundColor: "rgba(255, 255, 255, 0.1)",
+                                  }}
+                                  aria-label="Archive record"
+                                >
+                                  <Trash2
+                                    className="size-4"
+                                    style={{
+                                      color: "var(--compliance-danger)",
+                                    }}
+                                  />
+                                </button>
+                              </td>
+                            </div>
                           </tr>
                         );
                       })
@@ -643,6 +692,11 @@ export function TrainingMatrix({ employeeId }: TrainingMatrixProps) {
             : undefined
         }
         onSubmit={handleAddTraining}
+      />
+      <EditTrainingRecordModal
+        record={editingRecord}
+        onClose={() => setEditingRecord(null)}
+        onSubmit={handleEditTraining}
       />
     </div>
   );

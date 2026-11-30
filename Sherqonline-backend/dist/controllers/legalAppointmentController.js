@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.uploadLegalAppointmentDocumentController = exports.deleteLegalAppointmentController = exports.editLegalAppointment = exports.getLegalAppointment = exports.getAllLegalAppointments = exports.addLegalAppointment = void 0;
+exports.uploadLegalAppointmentDocumentController = exports.restoreLegalAppointmentController = exports.listArchivedLegalAppointments = exports.deleteLegalAppointmentController = exports.editLegalAppointment = exports.getLegalAppointment = exports.getAllLegalAppointments = exports.addLegalAppointment = void 0;
 const legalAppointment_1 = require("../models/legalAppointment");
 const employee_1 = require("../models/employee");
 const siteResolver_1 = require("../models/siteResolver");
@@ -27,9 +27,7 @@ function withFileUrls(row) {
  */
 async function siteFromEmployee(employeeId) {
     const id = Number(employeeId);
-    const employee = Number.isInteger(id) && id > 0
-        ? await (0, employee_1.getEmployeeById)(id)
-        : null;
+    const employee = Number.isInteger(id) && id > 0 ? await (0, employee_1.getEmployeeById)(id) : null;
     if (!employee) {
         return { error: "Employee not found" };
     }
@@ -127,24 +125,44 @@ const editLegalAppointment = async (req, res) => {
     }
 };
 exports.editLegalAppointment = editLegalAppointment;
+const currentUserId = (req) => req.user?.id ?? null;
 const deleteLegalAppointmentController = async (req, res) => {
     try {
-        const deleted = await (0, legalAppointment_1.deleteLegalAppointment)(Number(req.params.id));
+        const deleted = await (0, legalAppointment_1.softDeleteLegalAppointment)(Number(req.params.id), currentUserId(req));
         if (!deleted)
             return res.status(404).json({ message: "Appointment not found" });
-        if (deleted.document_blob_name) {
-            await (0, legalAppointmentBlob_1.deleteLegalAppointmentDocument)(deleted.document_blob_name).catch((err) => console.error("Failed to delete document blob:", err));
-        }
-        res.json({ id: deleted.id });
+        res.json({ id: deleted.id }); // signed document stays in blob storage so restore works
     }
     catch (error) {
-        console.error("Failed to delete legal appointment:", error);
         res
             .status(500)
             .json({ message: error.message || "Failed to delete legal appointment" });
     }
 };
 exports.deleteLegalAppointmentController = deleteLegalAppointmentController;
+const listArchivedLegalAppointments = async (_req, res) => {
+    try {
+        res.json(await (0, legalAppointment_1.getArchivedLegalAppointments)());
+    }
+    catch (e) {
+        res.status(500).json({ message: e.message });
+    }
+};
+exports.listArchivedLegalAppointments = listArchivedLegalAppointments;
+const restoreLegalAppointmentController = async (req, res) => {
+    try {
+        const r = await (0, legalAppointment_1.restoreLegalAppointment)(Number(req.params.id));
+        if (!r)
+            return res
+                .status(404)
+                .json({ message: "Archived appointment not found" });
+        res.json({ id: r.id });
+    }
+    catch (e) {
+        res.status(500).json({ message: e.message });
+    }
+};
+exports.restoreLegalAppointmentController = restoreLegalAppointmentController;
 const uploadLegalAppointmentDocumentController = async (req, res) => {
     try {
         const file = req.file;

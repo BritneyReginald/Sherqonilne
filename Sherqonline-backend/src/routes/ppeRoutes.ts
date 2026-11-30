@@ -24,6 +24,7 @@ import {
   scopeSites,
 } from "../middleware/authMiddleware";
 import { scopeByIdParam, lookupSite } from "../middleware/siteScope";
+import { requireEmployeeInScope } from "../middleware/clientGuards";
 
 const router = Router();
 
@@ -31,14 +32,14 @@ router.use(authenticate, authorize("rss_staff", "client"), scopeSites);
 
 // ---- Catalogue: RSS's own stock list, staff only ----
 const catalogue = Router();
-catalogue.use(authorize("rss_staff"));
+catalogue.use(authorize("rss_staff", "client"));
 
 catalogue.get("/", getAllCatalogueItems);
-catalogue.get("/types", getPPETypes);              // MUST be above "/:id"
+catalogue.get("/types", getPPETypes); // MUST be above "/:id"
 catalogue.post("/stock", addStockByNameController);
 catalogue.get("/:id", getCatalogueItem);
 catalogue.patch("/:id", editCatalogueItem);
-catalogue.delete("/:id", deleteCatalogueItemController);
+catalogue.delete("/:id", authorize("rss_staff"), deleteCatalogueItemController);
 // ---- Transactions (issue log): staff full access, clients read own site ----
 const transactions = Router();
 
@@ -52,7 +53,12 @@ transactions.param(
 );
 
 transactions.get("/", getAllPPETransactions);
-transactions.post("/", authorize("rss_staff"), issuePPE);
+transactions.post(
+  "/",
+  authorize("rss_staff", "client"),
+  requireEmployeeInScope("employeeId"),
+  issuePPE,
+);
 
 // Recycle bin. "/archived" MUST be registered before "/:id", otherwise
 // "archived" is matched as an id.
@@ -69,12 +75,16 @@ transactions.post(
   authorize("rss_staff"),
   restorePPETransactionController,
 );
+// transactions.delete(
+//   "/:id",
+//   authorize("rss_staff"),
+//   deletePPETransactionController,
+// );
 transactions.delete(
   "/:id",
-  authorize("rss_staff"),
+  authorize("rss_staff", "client"),
   deletePPETransactionController,
 );
-
 router.use("/catalogue", catalogue);
 router.use("/transactions", transactions);
 export default router;

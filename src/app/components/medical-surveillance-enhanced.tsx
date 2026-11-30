@@ -15,6 +15,7 @@ import {
 import { AlertBanner } from "../components/alert-banner";
 import { useAlerts } from "../contexts/alert-context";
 import { useAuth } from "../contexts/auth-context";
+import { SearchInput } from "../components/search-input";
 
 interface MedicalRecord {
   id: number;
@@ -102,6 +103,17 @@ export function MedicalSurveillanceEnhanced({
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  const [search, setSearch] = useState("");
+  const [editingId, setEditingId] = useState<number | null>(null);
+
+  const toInputDate = (v: string | null) => {
+    if (!v) return "";
+    const d = new Date(v);
+    if (isNaN(d.getTime())) return "";
+    const p = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+  };
+
   // Delete (moves to Recycle Bin)
   const [deleteTarget, setDeleteTarget] = useState<MedicalRecord | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
@@ -122,7 +134,7 @@ export function MedicalSurveillanceEnhanced({
 
   useEffect(() => {
     fetchRecords();
-    if (!isClient) fetchEmployees();
+    fetchEmployees(); // was: if (!isClient)
   }, []);
 
   const fetchRecords = async () => {
@@ -213,11 +225,22 @@ export function MedicalSurveillanceEnhanced({
       selectedEmployeeFilter === "All Employees" ||
       record.employeeName === selectedEmployeeFilter;
 
+    const q = search.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      [
+        record.employeeName,
+        record.employeeNumber,
+        record.practitionerName,
+        getExamTypeBadge(record.examType).label,
+      ].some((v) => (v ?? "").toLowerCase().includes(q));
+
     return (
       matchesEmployeeProp &&
       matchesSite &&
       matchesFitness &&
-      matchesEmployeeFilter
+      matchesEmployeeFilter &&
+      matchesSearch
     );
   });
 
@@ -317,10 +340,25 @@ export function MedicalSurveillanceEnhanced({
     setFileUrl(null);
   };
 
-  const openRecordModal = () => {
-    setForm(emptyForm);
+  const openRecordModal = (record?: MedicalRecord) => {
     setFile(null);
     setSaveError(null);
+    if (record) {
+      setEditingId(record.id);
+      setForm({
+        employeeId: String(record.employeeId),
+        examType: record.examType,
+        practitionerName: record.practitionerName,
+        practitionerType: record.practitionerType,
+        examDate: toInputDate(record.examDate),
+        expiryDate: toInputDate(record.expiryDate),
+        fitnessStatus: record.fitnessStatus,
+        restrictions: record.restrictions ?? "",
+      });
+    } else {
+      setEditingId(null);
+      setForm(emptyForm);
+    }
     setShowRecordModal(true);
   };
 
@@ -346,7 +384,8 @@ export function MedicalSurveillanceEnhanced({
 
     try {
       const formData = new FormData();
-      formData.append("employeeId", form.employeeId);
+      if (!editingId) formData.append("employeeId", form.employeeId);
+      // formData.append("employeeId", form.employeeId);
       formData.append("examType", form.examType);
       formData.append("practitionerName", form.practitionerName);
       formData.append("practitionerType", form.practitionerType);
@@ -356,10 +395,17 @@ export function MedicalSurveillanceEnhanced({
       if (form.restrictions) formData.append("restrictions", form.restrictions);
       if (file) formData.append("medicalFile", file);
 
-      const response = await fetch(`${API_URL}/medicals`, {
-        method: "POST",
-        body: formData,
-      });
+      formData.set("expiryDate", form.expiryDate);
+      formData.set("restrictions", form.restrictions);
+
+      const response = await fetch(
+        editingId ? `${API_URL}/medicals/${editingId}` : `${API_URL}/medicals`,
+        {
+          method: editingId ? "PATCH" : "POST",
+          headers: authHeaders(),
+          body: formData,
+        },
+      );
 
       if (!response.ok) {
         const errBody = await response.json().catch(() => ({}));
@@ -479,38 +525,40 @@ export function MedicalSurveillanceEnhanced({
                     </span>
                   </div>
                 </div>
-                {!isClient && (
-                  <button
-                    onClick={openRecordModal}
-                    className="px-5 py-2.5 rounded-lg font-medium text-white transition-opacity flex items-center gap-2 hover:opacity-90"
-                    style={{ backgroundColor: "var(--brand-blue)" }}
-                  >
-                    <Plus className="size-4" />
-                    Record New Medical Exam
-                  </button>
-                )}
+
+                <button
+                  onClick={openRecordModal}
+                  className="px-5 py-2.5 rounded-lg font-medium text-white transition-opacity flex items-center gap-2 hover:opacity-90"
+                  style={{ backgroundColor: "var(--brand-blue)" }}
+                >
+                  <Plus className="size-4" />
+                  Record New Medical Exam
+                </button>
               </div>
 
               <div className="flex items-center gap-3 flex-wrap">
-                <div className="flex items-center gap-2">
-                  <Filter className="size-4" style={{ color: "white" }} />
-                  <select
-                    value={selectedSite}
-                    onChange={(e) => setSelectedSite(e.target.value)}
-                    className="px-4 py-2 rounded-lg border text-sm"
-                    style={{
-                      backgroundColor: "white",
-                      borderColor: "var(--grey-300)",
-                      color: "var(--grey-900)",
-                    }}
-                  >
-                    {sites.map((site) => (
-                      <option key={site} value={site}>
-                        {site}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                {!isClient && (
+                  <div className="flex items-center gap-2">
+                    <Filter className="size-4" style={{ color: "white" }} />
+
+                    <select
+                      value={selectedSite}
+                      onChange={(e) => setSelectedSite(e.target.value)}
+                      className="px-4 py-2 rounded-lg border text-sm"
+                      style={{
+                        backgroundColor: "white",
+                        borderColor: "var(--grey-300)",
+                        color: "var(--grey-900)",
+                      }}
+                    >
+                      {sites.map((site) => (
+                        <option key={site} value={site}>
+                          {site}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
 
                 <select
                   value={selectedFitness}
@@ -548,6 +596,13 @@ export function MedicalSurveillanceEnhanced({
                     </option>
                   ))}
                 </select>
+
+                <SearchInput
+                  value={search}
+                  onChange={setSearch}
+                  placeholder="Search employee, number or practitioner…"
+                  background="white"
+                />
               </div>
             </div>
 
@@ -916,48 +971,44 @@ export function MedicalSurveillanceEnhanced({
                                     />
                                   </button>
 
-                                  {!isClient && (
-                                    <button
-                                      onClick={() => handleViewClinical(record)}
-                                      className="p-2 rounded-lg transition-colors"
+                                  <button
+                                    onClick={() => handleViewClinical(record)}
+                                    className="p-2 rounded-lg transition-colors"
+                                    style={{
+                                      backgroundColor:
+                                        "rgba(255, 255, 255, 0.05)",
+                                      border:
+                                        "1px solid rgba(255, 255, 255, 0.1)",
+                                    }}
+                                    title="Clinical Notes (Admin Only)"
+                                  >
+                                    <EyeOff
+                                      className="size-4"
                                       style={{
-                                        backgroundColor:
-                                          "rgba(255, 255, 255, 0.05)",
-                                        border:
-                                          "1px solid rgba(255, 255, 255, 0.1)",
+                                        color: "var(--compliance-danger)",
                                       }}
-                                      title="Clinical Notes (Admin Only)"
-                                    >
-                                      <EyeOff
-                                        className="size-4"
-                                        style={{
-                                          color: "var(--compliance-danger)",
-                                        }}
-                                      />
-                                    </button>
-                                  )}
+                                    />
+                                  </button>
 
-                                  {!isClient && (
-                                    <button
-                                      onClick={() => openDeleteConfirm(record)}
-                                      className="p-2 rounded-lg transition-colors hover:bg-red-500/10"
+                                  <button
+                                    onClick={() => openDeleteConfirm(record)}
+                                    className="p-2 rounded-lg transition-colors hover:bg-red-500/10"
+                                    style={{
+                                      backgroundColor:
+                                        "rgba(255, 255, 255, 0.05)",
+                                      border:
+                                        "1px solid rgba(255, 255, 255, 0.1)",
+                                    }}
+                                    title="Delete (moves to Recycle Bin)"
+                                    aria-label={`Delete medical record for ${record.employeeName}`}
+                                  >
+                                    <Trash2
+                                      className="size-4"
                                       style={{
-                                        backgroundColor:
-                                          "rgba(255, 255, 255, 0.05)",
-                                        border:
-                                          "1px solid rgba(255, 255, 255, 0.1)",
+                                        color: "var(--compliance-danger)",
                                       }}
-                                      title="Delete (moves to Recycle Bin)"
-                                      aria-label={`Delete medical record for ${record.employeeName}`}
-                                    >
-                                      <Trash2
-                                        className="size-4"
-                                        style={{
-                                          color: "var(--compliance-danger)",
-                                        }}
-                                      />
-                                    </button>
-                                  )}
+                                    />
+                                  </button>
                                 </div>
                               </td>
                             </tr>

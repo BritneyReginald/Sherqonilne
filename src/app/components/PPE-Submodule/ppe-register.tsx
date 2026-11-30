@@ -110,23 +110,28 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
       // The issue log is the only thing the page can't work without.
       await fetchTransactions();
 
+      const results = await Promise.allSettled([
+        fetchEmployees(),
+        fetchCatalogueItems(),
+      ]);
+
       // Employees + catalogue are extras for staff. If one fails it must not
       // blank the whole register, so use allSettled rather than all.
-      if (isStaff) {
-        const results = await Promise.allSettled([
-          fetchEmployees(),
-          fetchCatalogueItems(),
-        ]);
-        const failed = results.filter(
-          (r): r is PromiseRejectedResult => r.status === "rejected",
-        );
-        failed.forEach((r) => console.error("Secondary load failed:", r.reason));
-        if (failed.length > 0) {
-          setPartialWarning(
-            `${failed[0].reason?.message || "Some data failed to load"}. Issuing PPE may be unavailable.`,
-          );
-        }
-      }
+      // if (isStaff) {
+      //   const results = await Promise.allSettled([
+      //     fetchEmployees(),
+      //     fetchCatalogueItems(),
+      //   ]);
+      //   const failed = results.filter(
+      //     (r): r is PromiseRejectedResult => r.status === "rejected",
+      //   );
+      //   failed.forEach((r) => console.error("Secondary load failed:", r.reason));
+      //   if (failed.length > 0) {
+      //     setPartialWarning(
+      //       `${failed[0].reason?.message || "Some data failed to load"}. Issuing PPE may be unavailable.`,
+      //     );
+      //   }
+      // }
     } catch (error: any) {
       console.error("Error loading PPE register:", error);
       setLoadError(
@@ -285,7 +290,7 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
     "All Sites",
     ...(Array.from(
       new Set(
-        (isClient || employees.length === 0
+        (employees.length === 0
           ? transactions.map((t) => t.siteLocation)
           : employees.map((e) => e.siteLocation)
         ).filter(Boolean),
@@ -297,7 +302,7 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
     "All PPE Types",
     ...Array.from(
       new Set(
-        isClient || catalogueItems.length === 0
+        catalogueItems.length === 0
           ? transactions.map((t) => t.ppeCategory)
           : catalogueItems.map((c) => c.category),
       ),
@@ -444,7 +449,7 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
                     </p>
                   </div>
                 </div>
-                {isStaff && (
+                {hasAccess && (
                   <div className="flex gap-3">
                     <button
                       onClick={() => setShowCatalogue(true)}
@@ -752,7 +757,7 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
                             {label}
                           </th>
                         ))}
-                        {isStaff && (
+                        {hasAccess && (
                           <th
                             className="text-center px-6 py-3 text-xs font-medium uppercase tracking-wider"
                             style={thStyle}
@@ -896,7 +901,7 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
                                   </span>
                                 )}
                               </td>
-                              {isStaff && (
+                              {hasAccess && (
                                 <td className="px-6 py-4">
                                   <div className="flex items-center justify-center">
                                     <DeleteButton t={t} />
@@ -916,7 +921,7 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
       </div>
 
       {/* Staff-only: issuing PPE and managing the catalogue (RSS stock) */}
-      {isStaff && (
+      {hasAccess && (
         <>
           <IssuePPEModal
             isOpen={showIssueModal}

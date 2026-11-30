@@ -82,7 +82,7 @@ export async function getTrainingRecords(filters: {
   /** undefined = all sites (staff); array = only these sites */
   siteIds?: number[];
 }) {
-  const conditions: string[] = [];
+  const conditions: string[] = ["tr.deleted_at IS NULL"];
   const values: any[] = [];
 
   if (filters.siteIds) {
@@ -100,7 +100,9 @@ export async function getTrainingRecords(filters: {
     conditions.push(`e.site_location = $${values.length}`);
   }
 
-  const whereClause = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+  const whereClause = conditions.length
+    ? `WHERE ${conditions.join(" AND ")}`
+    : "";
 
   const result = await pool.query(
     `${SELECT_BASE} ${whereClause} ORDER BY tr.expiry_date ASC`,
@@ -111,8 +113,24 @@ export async function getTrainingRecords(filters: {
 }
 
 export async function getTrainingRecordById(id: number) {
-  const result = await pool.query(`${SELECT_BASE} WHERE tr.id = $1`, [id]);
+  const result = await pool.query(
+    `${SELECT_BASE} WHERE tr.id = $1 AND tr.deleted_at IS NULL`,
+    [id],
+  );
   return result.rows[0] || null;
+}
+
+export async function attachFileToTrainingRecord(
+  id: number,
+  file: TrainingFileMeta,
+) {
+  await pool.query(
+    `UPDATE training_records
+        SET file_blob_name=$1, file_name=$2, file_size=$3, file_mime_type=$4, updated_at=NOW()
+      WHERE id=$5 AND deleted_at IS NULL`,
+    [file.blobName, file.fileName, file.fileSize, file.mimeType, id],
+  );
+  return getTrainingRecordById(id);
 }
 
 export async function updateTrainingRecord(
@@ -154,10 +172,33 @@ export async function updateTrainingRecord(
   return getTrainingRecordById(id);
 }
 
-export async function deleteTrainingRecord(id: number) {
-  const result = await pool.query(
-    `DELETE FROM training_records WHERE id = $1 RETURNING id, file_blob_name`,
+export async function softDeleteTrainingRecord(
+  id: number,
+  userId: number | null,
+) {
+  const r = await pool.query(
+    `UPDATE training_records SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
+      WHERE id = $1 AND deleted_at IS NULL RETURNING id`,
+    [id, userId],
+  );
+  return r.rows[0] || null;
+}
+
+export async function getArchivedTrainingRecords() {
+  const r = await pool.query(
+    `SELECT tr.id, tr.certificate_name, tr.provider, tr.deleted_at,
+            e.full_name AS employee_name, e.employee_number, e.site_location
+       FROM training_records tr JOIN employees e ON e.id = tr.employee_id
+      WHERE tr.deleted_at IS NOT NULL ORDER BY tr.deleted_at DESC`,
+  );
+  return r.rows;
+}
+
+export async function restoreTrainingRecord(id: number) {
+  const r = await pool.query(
+    `UPDATE training_records SET deleted_at = NULL, deleted_by = NULL, updated_at = NOW()
+      WHERE id = $1 AND deleted_at IS NOT NULL RETURNING id`,
     [id],
   );
-  return result.rows[0] || null;
+  return r.rows[0] || null;
 }

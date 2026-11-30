@@ -10,7 +10,7 @@ import {
   restorePPETransaction,
 } from "../models/ppeTransaction";
 
-import { siteIdsFor } from "../middleware/siteScope";
+import { siteIdsFor, isStaff } from "../middleware/siteScope";
 
 export const issuePPE = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -46,6 +46,15 @@ export const issuePPE = async (req: Request, res: Response): Promise<void> => {
       condition: item.condition || "new",
     }));
 
+    let catalogueSiteId: number | null = null;
+    if (!isStaff(req)) {
+      catalogueSiteId = siteIdsFor(req)?.[0] ?? null;
+      if (!catalogueSiteId) {
+        res.status(403).json({ error: "No site is linked to this account" });
+        return;
+      }
+    }
+
     const created = await createPPETransactions({
       employeeId: Number(employeeId),
       employeeName,
@@ -53,6 +62,7 @@ export const issuePPE = async (req: Request, res: Response): Promise<void> => {
       siteLocation,
       items: parsedItems,
       signatureData,
+      catalogueSiteId,
     });
 
     res.status(201).json(created);

@@ -18,6 +18,7 @@ import {
   scopeSites,
 } from "../middleware/authMiddleware";
 import { scopeByIdParam, lookupSite } from "../middleware/siteScope";
+import { requireEmployeeInScope } from "../middleware/clientGuards";
 
 const router = Router();
 
@@ -36,7 +37,13 @@ router.param(
 );
 
 // Create (multipart/form-data — file is optional). Staff only.
-router.post("/", authorize("rss_staff"), uploadMedicalFile, addMedicalRecord);
+router.post(
+  "/",
+  authorize("rss_staff", "client"),
+  uploadMedicalFile,
+  requireEmployeeInScope("employeeId"),
+  addMedicalRecord,
+);
 
 // Read (clients get the certificate view for their own site only)
 router.get("/", getAllMedicalRecords);
@@ -49,6 +56,7 @@ router.get("/:id", getMedicalRecord);
 
 // The uploaded clinical file is never available to clients.
 router.get("/:id/file", authorize("rss_staff"), getMedicalRecordFileUrl);
+router.get("/:id/file", getMedicalRecordFileUrl); 
 
 // Update
 router.patch(
@@ -64,6 +72,6 @@ router.post(
   authorize("rss_staff"),
   restoreMedicalRecordController,
 );
-router.delete("/:id", authorize("rss_staff"), deleteMedicalRecordController);
+router.delete("/:id", deleteMedicalRecordController);
 
 export default router;

@@ -25,6 +25,14 @@ const issuePPE = async (req, res) => {
             size: item.size || null,
             condition: item.condition || "new",
         }));
+        let catalogueSiteId = null;
+        if (!(0, siteScope_1.isStaff)(req)) {
+            catalogueSiteId = (0, siteScope_1.siteIdsFor)(req)?.[0] ?? null;
+            if (!catalogueSiteId) {
+                res.status(403).json({ error: "No site is linked to this account" });
+                return;
+            }
+        }
         const created = await (0, ppeTransaction_1.createPPETransactions)({
             employeeId: Number(employeeId),
             employeeName,
@@ -32,6 +40,7 @@ const issuePPE = async (req, res) => {
             siteLocation,
             items: parsedItems,
             signatureData,
+            catalogueSiteId,
         });
         res.status(201).json(created);
     }

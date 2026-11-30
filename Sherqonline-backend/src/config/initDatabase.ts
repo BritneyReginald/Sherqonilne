@@ -586,22 +586,31 @@ CREATE INDEX IF NOT EXISTS idx_training_records_expiry_date
      * The old supplier / requires_size / sizes columns are gone.
      */
     await client.query(`
-      ALTER TABLE ppe_catalogue_items
-        DROP COLUMN IF EXISTS supplier,
-        DROP COLUMN IF EXISTS requires_size,
-        DROP COLUMN IF EXISTS sizes;
+  ALTER TABLE ppe_catalogue_items
+    DROP COLUMN IF EXISTS supplier,
+    DROP COLUMN IF EXISTS requires_size,
+    DROP COLUMN IF EXISTS sizes;
 
-      CREATE TABLE IF NOT EXISTS ppe_item_sizes (
-        item_id  INTEGER NOT NULL
-          REFERENCES ppe_catalogue_items(id) ON DELETE CASCADE,
-        size     TEXT NOT NULL,
-        quantity INTEGER NOT NULL DEFAULT 0 CHECK (quantity >= 0),
-        PRIMARY KEY (item_id, size)
-      );
+  CREATE TABLE IF NOT EXISTS ppe_item_sizes (
+    item_id  INTEGER NOT NULL
+      REFERENCES ppe_catalogue_items(id) ON DELETE CASCADE,
+    size     TEXT NOT NULL,
+    quantity INTEGER NOT NULL DEFAULT 0 CHECK (quantity >= 0),
+    PRIMARY KEY (item_id, size)
+  );
 
-      CREATE UNIQUE INDEX IF NOT EXISTS ppe_catalogue_items_item_name_key
-        ON ppe_catalogue_items (item_name);
-    `);
+  -- NULL = RSS's own stock, otherwise the client site that owns the stock
+  ALTER TABLE ppe_catalogue_items
+    ADD COLUMN IF NOT EXISTS site_id INTEGER REFERENCES sites(id) ON DELETE CASCADE;
+
+  -- Must be dropped, and must NOT be recreated on later startups
+  DROP INDEX IF EXISTS ppe_catalogue_items_item_name_key;
+
+  CREATE UNIQUE INDEX IF NOT EXISTS ppe_catalogue_items_owner_name_key
+    ON ppe_catalogue_items ((COALESCE(site_id, 0)), item_name);
+  CREATE INDEX IF NOT EXISTS idx_ppe_catalogue_items_site_id
+    ON ppe_catalogue_items(site_id);
+`);
 
     /*
      * ============================================================
@@ -1219,6 +1228,17 @@ CREATE INDEX IF NOT EXISTS idx_training_records_expiry_date
         ADD COLUMN IF NOT EXISTS corrective_action_items JSONB,
         ADD COLUMN IF NOT EXISTS preventive_action_items JSONB;
     `);
+
+    await client.query(`
+  ALTER TABLE training_records
+    ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP,
+    ADD COLUMN IF NOT EXISTS deleted_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+  ALTER TABLE legal_appointments
+    ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP,
+    ADD COLUMN IF NOT EXISTS deleted_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+  CREATE INDEX IF NOT EXISTS idx_training_records_deleted_at ON training_records(deleted_at);
+  CREATE INDEX IF NOT EXISTS idx_legal_appointments_deleted_at ON legal_appointments(deleted_at);
+`);
 
     await migrateSiteScope(client);
     await client.query("COMMIT");

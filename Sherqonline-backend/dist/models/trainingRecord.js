@@ -6,8 +6,11 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.createTrainingRecord = createTrainingRecord;
 exports.getTrainingRecords = getTrainingRecords;
 exports.getTrainingRecordById = getTrainingRecordById;
+exports.attachFileToTrainingRecord = attachFileToTrainingRecord;
 exports.updateTrainingRecord = updateTrainingRecord;
-exports.deleteTrainingRecord = deleteTrainingRecord;
+exports.softDeleteTrainingRecord = softDeleteTrainingRecord;
+exports.getArchivedTrainingRecords = getArchivedTrainingRecords;
+exports.restoreTrainingRecord = restoreTrainingRecord;
 const db_1 = __importDefault(require("../config/db"));
 const SELECT_BASE = `
   SELECT
@@ -59,7 +62,7 @@ async function createTrainingRecord(data, file) {
     return getTrainingRecordById(result.rows[0].id);
 }
 async function getTrainingRecords(filters) {
-    const conditions = [];
+    const conditions = ["tr.deleted_at IS NULL"];
     const values = [];
     if (filters.siteIds) {
         values.push(filters.siteIds);
@@ -73,13 +76,21 @@ async function getTrainingRecords(filters) {
         values.push(filters.siteLocation);
         conditions.push(`e.site_location = $${values.length}`);
     }
-    const whereClause = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
+    const whereClause = conditions.length
+        ? `WHERE ${conditions.join(" AND ")}`
+        : "";
     const result = await db_1.default.query(`${SELECT_BASE} ${whereClause} ORDER BY tr.expiry_date ASC`, values);
     return result.rows;
 }
 async function getTrainingRecordById(id) {
-    const result = await db_1.default.query(`${SELECT_BASE} WHERE tr.id = $1`, [id]);
+    const result = await db_1.default.query(`${SELECT_BASE} WHERE tr.id = $1 AND tr.deleted_at IS NULL`, [id]);
     return result.rows[0] || null;
+}
+async function attachFileToTrainingRecord(id, file) {
+    await db_1.default.query(`UPDATE training_records
+        SET file_blob_name=$1, file_name=$2, file_size=$3, file_mime_type=$4, updated_at=NOW()
+      WHERE id=$5 AND deleted_at IS NULL`, [file.blobName, file.fileName, file.fileSize, file.mimeType, id]);
+    return getTrainingRecordById(id);
 }
 async function updateTrainingRecord(id, data) {
     const fields = [];
@@ -107,7 +118,20 @@ async function updateTrainingRecord(id, data) {
     await db_1.default.query(`UPDATE training_records SET ${fields.join(", ")} WHERE id = $${values.length}`, values);
     return getTrainingRecordById(id);
 }
-async function deleteTrainingRecord(id) {
-    const result = await db_1.default.query(`DELETE FROM training_records WHERE id = $1 RETURNING id, file_blob_name`, [id]);
-    return result.rows[0] || null;
+async function softDeleteTrainingRecord(id, userId) {
+    const r = await db_1.default.query(`UPDATE training_records SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
+      WHERE id = $1 AND deleted_at IS NULL RETURNING id`, [id, userId]);
+    return r.rows[0] || null;
+}
+async function getArchivedTrainingRecords() {
+    const r = await db_1.default.query(`SELECT tr.id, tr.certificate_name, tr.provider, tr.deleted_at,
+            e.full_name AS employee_name, e.employee_number, e.site_location
+       FROM training_records tr JOIN employees e ON e.id = tr.employee_id
+      WHERE tr.deleted_at IS NOT NULL ORDER BY tr.deleted_at DESC`);
+    return r.rows;
+}
+async function restoreTrainingRecord(id) {
+    const r = await db_1.default.query(`UPDATE training_records SET deleted_at = NULL, deleted_by = NULL, updated_at = NOW()
+      WHERE id = $1 AND deleted_at IS NOT NULL RETURNING id`, [id]);
+    return r.rows[0] || null;
 }

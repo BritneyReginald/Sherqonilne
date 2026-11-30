@@ -7,6 +7,8 @@ import {
   editTrainingRecord,
   deleteTrainingRecordController,
   getTrainingRecordFileUrl,
+  listArchivedTrainingRecords,
+  restoreTrainingRecordController,
 } from "../controllers/trainingController";
 
 import { uploadTrainingCertificate } from "../middleware/uploadTraining";
@@ -44,6 +46,7 @@ router.post(
 );
 
 // Reads (controller filters the list with siteIdsFor(req))
+router.get("/archived", authorize("rss_staff"), listArchivedTrainingRecords);
 router.get("/", getAllTrainingRecords);
 router.get("/:id", getTrainingRecord);
 router.get("/:id/file", getTrainingRecordFileUrl);
@@ -51,10 +54,13 @@ router.get("/:id/file", getTrainingRecordFileUrl);
 // Update: may not be re-pointed at another site's employee
 router.patch(
   "/:id",
-  (req, res, next) => requireEmployeeInScope("employeeId", { optional: true })(req, res, next),
+  uploadTrainingCertificate, // so a replacement certificate can come with the edit
+  (req, res, next) =>
+    requireEmployeeInScope("employeeId", { optional: true })(req, res, next),
   editTrainingRecord,
 );
 
+router.post("/:id/restore", authorize("rss_staff"), restoreTrainingRecordController);
 router.delete("/:id", deleteTrainingRecordController);
 
 export default router;

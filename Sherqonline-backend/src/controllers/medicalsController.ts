@@ -9,6 +9,7 @@ import {
   getArchivedMedicalRecords,
   restoreMedicalRecord,
   MedicalRecordInput,
+  attachFileToRecord,
 } from "../models/medicals";
 
 import {
@@ -33,12 +34,7 @@ const currentUserId = (req: Request): number | null =>
  * restrictions for the employer. If your clients should not see that
  * free text either, add "restrictions" and "restriction_type" here.
  */
-const CLIENT_HIDDEN_FIELDS = [
-  "file_blob_name",
-  "file_name",
-  "file_size",
-  "file_mime_type",
-];
+const CLIENT_HIDDEN_FIELDS: string[] = [];
 
 function forViewer(req: Request, row: any) {
   if (isStaff(req)) return row;
@@ -187,16 +183,28 @@ export const editMedicalRecord = async (
   res: Response,
 ): Promise<void> => {
   try {
-    const record = await updateMedicalRecord(
-      Number(req.params.id),
-      parseMedicalBody(req.body),
-    );
-
-    if (!record) {
+    const id = Number(req.params.id);
+    const existing = await getMedicalRecordById(id);
+    if (!existing) {
       res.status(404).json({ message: "Medical record not found" });
       return;
     }
 
+    const data = parseMedicalBody(req.body);
+    if (data.restrictionType == null) delete data.restrictionType; // the form never sets it; don't wipe it
+
+    let record = await updateMedicalRecord(id, data);
+
+    if (req.file) {
+      const meta = await uploadToAzure(
+        req.file.buffer,
+        req.file.originalname,
+        req.file.mimetype,
+        existing.employee_id,
+      );
+      record = await attachFileToRecord(id, meta);
+      // The previous blob is intentionally NOT deleted (40-year retention).
+    }
     res.json(record);
   } catch (err: any) {
     res.status(500).json({ error: err.message });

@@ -5,7 +5,9 @@ import {
   getLegalAppointments,
   getLegalAppointmentById,
   updateLegalAppointment,
-  deleteLegalAppointment,
+  softDeleteLegalAppointment,
+  getArchivedLegalAppointments,
+  restoreLegalAppointment,
 } from "../models/legalAppointment";
 
 import { getEmployeeById } from "../models/employee";
@@ -40,9 +42,8 @@ function withFileUrls(row: any) {
  */
 async function siteFromEmployee(employeeId: unknown) {
   const id = Number(employeeId);
-  const employee = Number.isInteger(id) && id > 0
-    ? await getEmployeeById(id)
-    : null;
+  const employee =
+    Number.isInteger(id) && id > 0 ? await getEmployeeById(id) : null;
 
   if (!employee) {
     return { error: "Employee not found" as const };
@@ -156,27 +157,52 @@ export const editLegalAppointment = async (req: Request, res: Response) => {
   }
 };
 
+const currentUserId = (req: Request): number | null =>
+  ((req as any).user as { id?: number } | undefined)?.id ?? null;
+
 export const deleteLegalAppointmentController = async (
   req: Request,
   res: Response,
 ) => {
   try {
-    const deleted = await deleteLegalAppointment(Number(req.params.id));
+    const deleted = await softDeleteLegalAppointment(
+      Number(req.params.id),
+      currentUserId(req),
+    );
     if (!deleted)
       return res.status(404).json({ message: "Appointment not found" });
-
-    if (deleted.document_blob_name) {
-      await deleteLegalAppointmentDocument(deleted.document_blob_name).catch(
-        (err) => console.error("Failed to delete document blob:", err),
-      );
-    }
-
-    res.json({ id: deleted.id });
+    res.json({ id: deleted.id }); // signed document stays in blob storage so restore works
   } catch (error: any) {
-    console.error("Failed to delete legal appointment:", error);
     res
       .status(500)
       .json({ message: error.message || "Failed to delete legal appointment" });
+  }
+};
+
+export const listArchivedLegalAppointments = async (
+  _req: Request,
+  res: Response,
+) => {
+  try {
+    res.json(await getArchivedLegalAppointments());
+  } catch (e: any) {
+    res.status(500).json({ message: e.message });
+  }
+};
+
+export const restoreLegalAppointmentController = async (
+  req: Request,
+  res: Response,
+) => {
+  try {
+    const r = await restoreLegalAppointment(Number(req.params.id));
+    if (!r)
+      return res
+        .status(404)
+        .json({ message: "Archived appointment not found" });
+    res.json({ id: r.id });
+  } catch (e: any) {
+    res.status(500).json({ message: e.message });
   }
 };
 

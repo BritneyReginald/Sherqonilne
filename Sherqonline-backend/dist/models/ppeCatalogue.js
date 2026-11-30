@@ -19,7 +19,7 @@ const httpError = (status, message) => Object.assign(new Error(message), { statu
 // the plain column for items without sizes.
 const SELECT_ITEM = `
   SELECT
-    i.id, i.item_name, i.category, i.size_type,
+    i.id, i.item_name, i.category, i.size_type, i.site_id,
     i.replacement_days, i.min_stock_level,
     CASE WHEN i.size_type = 'none'
       THEN i.stock_level
@@ -36,15 +36,21 @@ async function createCatalogueItem(data) {
     const result = await db_1.default.query(`INSERT INTO ppe_catalogue_items
        (item_name, category, size_type, replacement_days, stock_level, min_stock_level)
      VALUES ($1,$2,$3,$4,0,$5)
-     RETURNING id`, [data.itemName, data.category, data.sizeType, data.replacementDays, data.minStockLevel]);
+     RETURNING id`, [
+        data.itemName,
+        data.category,
+        data.sizeType,
+        data.replacementDays,
+        data.minStockLevel,
+    ]);
     return getCatalogueItemById(result.rows[0].id);
 }
-async function getCatalogueItems(category) {
-    const values = [];
-    let where = "";
+async function getCatalogueItems(siteId, category) {
+    const values = [siteId];
+    let where = "WHERE i.site_id IS NOT DISTINCT FROM $1::int";
     if (category && category !== "All Categories") {
         values.push(category);
-        where = "WHERE i.category = $1";
+        where += " AND i.category = $2";
     }
     const result = await db_1.default.query(`${SELECT_ITEM} ${where} ORDER BY i.item_name ASC`, values);
     return result.rows;
@@ -122,7 +128,7 @@ async function applyStockWithClient(client, itemId, mode, entries) {
 }
 // Stock in by dropdown choice. `itemName` must be one of PPE_TYPES. The catalogue row
 // is created on first use (category + sizing come from PPE_TYPES, never from the client).
-async function stockByName(itemName, mode, entries) {
+async function stockByName(itemName, mode, entries, siteId) {
     const type = ppeTypes_1.PPE_TYPES.find((t) => t.name === itemName);
     if (!type)
         throw httpError(400, "Unknown PPE item. Choose one from the list.");
@@ -131,10 +137,11 @@ async function stockByName(itemName, mode, entries) {
     try {
         await client.query("BEGIN");
         const up = await client.query(`INSERT INTO ppe_catalogue_items
-         (item_name, category, size_type, replacement_days, stock_level, min_stock_level)
-       VALUES ($1,$2,$3,180,0,0)
-       ON CONFLICT (item_name) DO UPDATE SET item_name = EXCLUDED.item_name
-       RETURNING id`, [type.name, type.category, type.sizeType]);
+         (item_name, category, size_type, replacement_days, stock_level, min_stock_level, site_id)
+       VALUES ($1,$2,$3,180,0,0,$4)
+       ON CONFLICT ((COALESCE(site_id, 0)), item_name)
+       DO UPDATE SET item_name = EXCLUDED.item_name
+       RETURNING id`, [type.name, type.category, type.sizeType, siteId]);
         itemId = up.rows[0].id;
         await applyStockWithClient(client, itemId, mode, entries);
         await client.query("COMMIT");

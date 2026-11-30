@@ -4,6 +4,32 @@ exports.addStockByNameController = exports.getPPETypes = exports.deleteCatalogue
 const ppeCatalogue_1 = require("../models/ppeCatalogue");
 const ppeSizes_1 = require("../config/ppeSizes");
 const ppeTypes_1 = require("../config/ppeTypes");
+const siteScope_1 = require("../middleware/siteScope");
+// Whose stock is this request about?
+//  - client: always their own site (never read from the request)
+//  - staff:  RSS stock, or a client's if ?siteId= is passed
+const ownerSiteId = (req) => {
+    if ((0, siteScope_1.isStaff)(req)) {
+        const q = Number(req.query.siteId ?? req.body?.siteId);
+        return Number.isInteger(q) && q > 0 ? q : null;
+    }
+    const id = (0, siteScope_1.siteIdsFor)(req)?.[0];
+    if (!id) {
+        throw Object.assign(new Error("No site is linked to this account"), {
+            status: 403,
+        });
+    }
+    return id;
+};
+// Staff can open any item; a client only their own site's.
+const loadOwnedItem = async (req) => {
+    const item = await (0, ppeCatalogue_1.getCatalogueItemById)(Number(req.params.id));
+    if (!item)
+        return null;
+    if (!(0, siteScope_1.isStaff)(req) && item.site_id !== ownerSiteId(req))
+        return null;
+    return item;
+};
 const fail = (res, err) => {
     if (!err.status)
         console.error(err);
@@ -48,7 +74,7 @@ const addCatalogueItem = async (req, res) => {
 exports.addCatalogueItem = addCatalogueItem;
 const getAllCatalogueItems = async (req, res) => {
     try {
-        res.json(await (0, ppeCatalogue_1.getCatalogueItems)(req.query.category));
+        res.json(await (0, ppeCatalogue_1.getCatalogueItems)(ownerSiteId(req), req.query.category));
     }
     catch (err) {
         fail(res, err);
@@ -57,7 +83,7 @@ const getAllCatalogueItems = async (req, res) => {
 exports.getAllCatalogueItems = getAllCatalogueItems;
 const getCatalogueItem = async (req, res) => {
     try {
-        const item = await (0, ppeCatalogue_1.getCatalogueItemById)(Number(req.params.id));
+        const item = await loadOwnedItem(req);
         if (!item) {
             res.status(404).json({ message: "Catalogue item not found" });
             return;
@@ -71,11 +97,19 @@ const getCatalogueItem = async (req, res) => {
 exports.getCatalogueItem = getCatalogueItem;
 const editCatalogueItem = async (req, res) => {
     try {
-        const item = await (0, ppeCatalogue_1.updateCatalogueItem)(Number(req.params.id), parseCatalogueUpdate(req.body));
-        if (!item) {
+        if (!(await loadOwnedItem(req))) {
             res.status(404).json({ message: "Catalogue item not found" });
             return;
         }
+        let updates = parseCatalogueUpdate(req.body);
+        if (!(0, siteScope_1.isStaff)(req)) {
+            // Clients may only tune the cycle and minimum, never name/category/sizing
+            updates = {
+                replacementDays: updates.replacementDays,
+                minStockLevel: updates.minStockLevel,
+            };
+        }
+        const item = await (0, ppeCatalogue_1.updateCatalogueItem)(Number(req.params.id), updates);
         res.json(item);
     }
     catch (err) {
@@ -131,7 +165,7 @@ const addStockByNameController = async (req, res) => {
             res.status(400).json({ error: "Enter at least one quantity." });
             return;
         }
-        res.json(await (0, ppeCatalogue_1.stockByName)(String(req.body.itemName), mode, entries));
+        res.json(await (0, ppeCatalogue_1.stockByName)(String(req.body.itemName), mode, entries, ownerSiteId(req)));
     }
     catch (err) {
         fail(res, err);

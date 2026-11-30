@@ -3,7 +3,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
     return (mod && mod.__esModule) ? mod : { "default": mod };
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.deleteLegalAppointment = exports.updateLegalAppointment = exports.createLegalAppointment = exports.getLegalAppointments = exports.getLegalAppointmentById = exports.LEGAL_APPOINTMENT_TYPES = void 0;
+exports.restoreLegalAppointment = exports.getArchivedLegalAppointments = exports.softDeleteLegalAppointment = exports.updateLegalAppointment = exports.createLegalAppointment = exports.getLegalAppointments = exports.getLegalAppointmentById = exports.LEGAL_APPOINTMENT_TYPES = void 0;
 const db_1 = __importDefault(require("../config/db"));
 /**
  * Single source of truth for the appointment types the backend accepts.
@@ -43,8 +43,8 @@ exports.getLegalAppointmentById = getLegalAppointmentById;
  */
 const getLegalAppointments = async (siteIds) => {
     const result = siteIds
-        ? await db_1.default.query("SELECT * FROM legal_appointments WHERE site_id = ANY($1::int[]) ORDER BY id DESC", [siteIds])
-        : await db_1.default.query("SELECT * FROM legal_appointments ORDER BY id DESC");
+        ? await db_1.default.query("SELECT * FROM legal_appointments WHERE deleted_at IS NULL AND site_id = ANY($1::int[]) ORDER BY id DESC", [siteIds])
+        : await db_1.default.query("SELECT * FROM legal_appointments WHERE deleted_at IS NULL ORDER BY id DESC");
     return result.rows;
 };
 exports.getLegalAppointments = getLegalAppointments;
@@ -160,12 +160,21 @@ const updateLegalAppointment = async (id, updates) => {
     return (0, exports.getLegalAppointmentById)(id);
 };
 exports.updateLegalAppointment = updateLegalAppointment;
-const deleteLegalAppointment = async (id) => {
-    const result = await db_1.default.query(`
-    DELETE FROM legal_appointments
-    WHERE id = $1
-    RETURNING id, document_blob_name
-    `, [id]);
-    return result.rows[0];
+const softDeleteLegalAppointment = async (id, userId) => {
+    const r = await db_1.default.query(`UPDATE legal_appointments SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
+      WHERE id = $1 AND deleted_at IS NULL RETURNING id`, [id, userId]);
+    return r.rows[0];
 };
-exports.deleteLegalAppointment = deleteLegalAppointment;
+exports.softDeleteLegalAppointment = softDeleteLegalAppointment;
+const getArchivedLegalAppointments = async () => {
+    const r = await db_1.default.query(`SELECT id, employee_name, employee_number, appointment_type, site_name, deleted_at
+       FROM legal_appointments WHERE deleted_at IS NOT NULL ORDER BY deleted_at DESC`);
+    return r.rows;
+};
+exports.getArchivedLegalAppointments = getArchivedLegalAppointments;
+const restoreLegalAppointment = async (id) => {
+    const r = await db_1.default.query(`UPDATE legal_appointments SET deleted_at = NULL, deleted_by = NULL, updated_at = NOW()
+      WHERE id = $1 AND deleted_at IS NOT NULL RETURNING id`, [id]);
+    return r.rows[0];
+};
+exports.restoreLegalAppointment = restoreLegalAppointment;

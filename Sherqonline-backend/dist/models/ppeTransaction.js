@@ -51,7 +51,8 @@ async function createPPETransactions(data) {
         const signOffDate = new Date().toISOString();
         for (const item of data.items) {
             const catalogueItem = await (0, ppeCatalogue_1.getCatalogueItemById)(item.itemId);
-            if (!catalogueItem) {
+            if (!catalogueItem ||
+                (catalogueItem.site_id ?? null) !== data.catalogueSiteId) {
                 throw httpError(404, `PPE catalogue item ${item.itemId} not found`);
             }
             // Sized items need a valid size; unsized items never store one.

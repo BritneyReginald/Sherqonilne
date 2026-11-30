@@ -20,6 +20,7 @@ export interface IssuePPEInput {
   siteLocation?: string | null;
   items: IssuePPEItem[];
   signatureData: string; // base64 dataURL captured client-side
+  catalogueSiteId: number | null;
 }
 
 /**
@@ -68,7 +69,10 @@ export async function createPPETransactions(data: IssuePPEInput) {
     for (const item of data.items) {
       const catalogueItem = await getCatalogueItemById(item.itemId);
 
-      if (!catalogueItem) {
+      if (
+        !catalogueItem ||
+        (catalogueItem.site_id ?? null) !== data.catalogueSiteId
+      ) {
         throw httpError(404, `PPE catalogue item ${item.itemId} not found`);
       }
 
