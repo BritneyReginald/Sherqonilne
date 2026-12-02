@@ -84,13 +84,13 @@ documents.post(
   "/",
   upload.single("file"),
   requireFolderInScope("folderId"),
-  requireEmployeeInScope("updatedByEmployeeId", { optional: true }),
+  requireEmployeeInScope("updatedById"),
   uploadDocumentController,
 );
 documents.post(
   "/:id/versions",
   upload.single("file"),
-  requireEmployeeInScope("updatedByEmployeeId", { optional: true }),
+  requireEmployeeInScope("updatedById"),
   uploadNewVersionController,
 );
 documents.get("/:id/versions", listVersions);

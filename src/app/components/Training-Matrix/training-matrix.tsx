@@ -627,8 +627,8 @@ export function TrainingMatrix({ employeeId }: TrainingMatrixProps) {
                               )}
                             </td>
 
-                            <div className="flex gap-2">
-                              <td className="px-6 py-4">
+                            <td className="px-6 py-4">
+                              <div className="flex gap-2">
                                 <button
                                   onClick={() => setEditingRecord(record)}
                                   className="p-2 rounded"
@@ -658,8 +658,8 @@ export function TrainingMatrix({ employeeId }: TrainingMatrixProps) {
                                     }}
                                   />
                                 </button>
-                              </td>
-                            </div>
+                              </div>
+                            </td>
                           </tr>
                         );
                       })

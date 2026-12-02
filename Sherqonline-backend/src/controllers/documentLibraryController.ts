@@ -24,6 +24,8 @@ import {
   downloadLibraryFileStream,
   deleteLibraryFile,
 } from "../config/documentBlob";
+import { resolveSite } from "../models/siteResolver";
+import { siteIdsFor } from "../middleware/siteScope";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -40,9 +42,9 @@ function sanitizeZipSegment(name: string) {
 
 /* ------------------------------ FOLDERS ------------------------------ */
 
-export const listFolders = async (_req: Request, res: Response) => {
+export const listFolders = async (req: Request, res: Response) => {
   try {
-    res.json(await getFolders());
+    res.json(await getFolders(siteIdsFor(req)));
   } catch (error: any) {
     console.error("Failed to fetch folders:", error);
     res.status(500).json({ message: "Failed to fetch folders" });
@@ -65,13 +67,37 @@ export const addFolder = async (req: Request, res: Response) => {
         .json({ message: "Folder name cannot contain / or \\" });
     }
 
+    let siteId: number | null;
+
     if (parentId !== null) {
       const parent = await getFolderById(parentId);
       if (!parent)
         return res.status(404).json({ message: "Parent folder not found" });
+      siteId = parent.site_id; // sub-folders always inherit the parent's site
+    } else {
+      const wantsMain =
+        req.body.mainSystem === true || req.body.siteId === null;
+
+      if (req.body.siteId) {
+        const site = await resolveSite({ siteId: req.body.siteId });
+        if (!site.id) {
+          return res.status(400).json({ message: "Site not found" });
+        }
+        siteId = site.id;
+      } else if (wantsMain) {
+        // siteIdsFor(req) is set for clients, so only staff get past this
+        if (siteIdsFor(req)) {
+          return res.status(403).json({ message: "Not allowed" });
+        }
+        siteId = null;
+      } else {
+        return res
+          .status(400)
+          .json({ message: "Select the site this folder is for" });
+      }
     }
 
-    const folder = await createFolder(name, parentId);
+    const folder = await createFolder(name, parentId, siteId);
     res.status(201).json(folder);
   } catch (error: any) {
     if (error.code === "23505") {
@@ -80,7 +106,9 @@ export const addFolder = async (req: Request, res: Response) => {
         .json({ message: "A folder with that name already exists here" });
     }
     console.error("Failed to create folder:", error);
-    res.status(500).json({ message: "Failed to create folder" });
+    res
+      .status(error.status ?? 500)
+      .json({ message: error.message || "Failed to create folder" });
   }
 };
 

@@ -38,6 +38,8 @@ import {
   uploadDocument,
   uploadNewVersion,
 } from "../../api/documentLibrary";
+import { useAuth } from "../contexts/auth-context";
+import { getSites } from "../../api/siteAPI";
 
 interface FolderNode extends ApiFolder {
   children: FolderNode[];
@@ -188,9 +190,32 @@ export function DocumentLibrary() {
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
     );
 
-  const handleCreateFolder = async (name: string) => {
+  const { user } = useAuth();
+  const isClient = user?.role === "client";
+  const [siteOptions, setSiteOptions] = useState<
+    { id: number; name: string }[]
+  >([]);
+
+  const siteNameById = useMemo(
+    () => new Map(siteOptions.map((s) => [s.id, s.name])),
+    [siteOptions],
+  );
+
+  useEffect(() => {
+    if (isClient) return;
+    getSites()
+      .then((data: any[]) =>
+        setSiteOptions(data.map((s) => ({ id: Number(s.id), name: s.name }))),
+      )
+      .catch((err) => {
+        console.error("Failed to load sites:", err);
+        setPageError("Could not load sites: " + err.message);
+      });
+  }, [isClient]);
+
+  const handleCreateFolder = async (name: string, siteId?: number | null) => {
     const parent = folderModal?.parent ?? null;
-    const created = await createFolder(name, parent?.id ?? null);
+    const created = await createFolder(name, parent?.id ?? null, siteId);
     await loadFolders();
     if (parent) {
       setExpandedFolders((prev) =>
@@ -362,6 +387,7 @@ export function DocumentLibrary() {
                 activeFolder={activeFolderId}
                 onToggle={toggleFolder}
                 onSelect={setActiveFolderId}
+                siteNameById={isClient ? undefined : siteNameById}
               />
             ))
           )}
@@ -663,6 +689,7 @@ export function DocumentLibrary() {
       {folderModal && (
         <CreateFolderModal
           parentName={folderModal.parent?.name}
+          sites={!isClient && !folderModal.parent ? siteOptions : undefined}
           onClose={() => setFolderModal(null)}
           onCreate={handleCreateFolder}
         />
@@ -753,6 +780,7 @@ interface FolderTreeProps {
   onToggle: (id: number) => void;
   onSelect: (id: number) => void;
   level?: number;
+  siteNameById?: Map<number, string>;
 }
 
 function FolderTree({
@@ -762,6 +790,7 @@ function FolderTree({
   onToggle,
   onSelect,
   level = 0,
+  siteNameById,
 }: FolderTreeProps) {
   const isExpanded = expandedFolders.includes(node.id);
   const isActive = activeFolder === node.id;
@@ -829,6 +858,20 @@ function FolderTree({
           )}
         </span>
         <span className="flex-1 text-left truncate">{node.name}</span>
+
+        {siteNameById && level === 0 && (
+          <span
+            className="flex-shrink-0 px-2 py-0.5 rounded-full text-xs"
+            style={{
+              backgroundColor: node.site_id
+                ? "var(--brand-blue)15"
+                : "var(--grey-100)",
+              color: node.site_id ? "var(--brand-blue)" : "var(--grey-600)",
+            }}
+          >
+            {node.site_id ? (siteNameById.get(node.site_id) ?? "Site") : "Main"}
+          </span>
+        )}
       </button>
 
       {hasChildren && isExpanded && (
@@ -842,6 +885,7 @@ function FolderTree({
               onToggle={onToggle}
               onSelect={onSelect}
               level={level + 1}
+              siteNameById={siteNameById}
             />
           ))}
         </div>

@@ -61,7 +61,9 @@ async function request<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await authFetch(url, init);
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
-    throw new Error(body.message || body.error || `Request failed (${res.status})`);
+    throw new Error(
+      body.message || body.error || `Request failed (${res.status})`,
+    );
   }
   return res.json();
 }
@@ -78,7 +80,13 @@ export const createFolder = (
   request<ApiFolder>(`${BASE}/folders`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ name, parentId, siteId: siteId ?? undefined }),
+    body: JSON.stringify({
+      name,
+      parentId,
+      // undefined = omitted (server decides), null = main system
+      ...(siteId !== undefined ? { siteId } : {}),
+      ...(siteId === null ? { mainSystem: true } : {}),
+    }),
   });
 
 export const fetchDocuments = (folderId: number) =>

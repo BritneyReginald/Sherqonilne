@@ -3,20 +3,33 @@ import { FolderPlus, X } from "lucide-react";
 
 interface CreateFolderModalProps {
   onClose: () => void;
-  onCreate: (name: string) => Promise<void>;
+  onCreate: (name: string, siteId?: number | null) => Promise<void>;
   parentName?: string | null;
+  /**
+   * Only passed for RSS staff creating a TOP-LEVEL folder.
+   * Clients and sub-folders omit it: the server assigns the site.
+   */
+  sites?: { id: number; name: string }[];
 }
 
 export function CreateFolderModal({
   onClose,
   onCreate,
   parentName,
+  sites,
 }: CreateFolderModalProps) {
   const [name, setName] = useState("");
+  const [siteId, setSiteId] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
+  const needsSite = !!sites;
+
   const handleSave = async () => {
+    if (needsSite && !siteId) {
+      setError("Please select the site this folder is for");
+      return;
+    }
     if (!name.trim()) {
       setError("Please enter a folder name");
       return;
@@ -24,7 +37,11 @@ export function CreateFolderModal({
     setSaving(true);
     setError("");
     try {
-      await onCreate(name.trim());
+      const isMain = siteId === "main";
+      await onCreate(
+        name.trim(),
+        needsSite ? (isMain ? null : Number(siteId)) : undefined,
+      );
       onClose();
     } catch (e: any) {
       setError(e.message || "Failed to create folder");
@@ -76,6 +93,43 @@ export function CreateFolderModal({
                 Inside: <span className="font-medium">{parentName}</span>
               </p>
             )}
+
+            {needsSite && (
+              <div className="mb-4">
+                <label
+                  className="block text-sm font-medium mb-1"
+                  style={{ color: "var(--grey-700)" }}
+                >
+                  Site this folder is for *
+                </label>
+                <select
+                  value={siteId}
+                  onChange={(e) => setSiteId(e.target.value)}
+                  className="w-full px-3 py-2 rounded-lg border outline-none bg-white"
+                  style={{
+                    borderColor: "var(--grey-200)",
+                    color: "var(--grey-900)",
+                  }}
+                >
+                  <option value="">Select Site</option>
+                  <option value="main">
+                    Main system (RSS only, not shown on any site)
+                  </option>
+                  {sites!.map((site) => (
+                    <option key={site.id} value={site.id}>
+                      {site.name}
+                    </option>
+                  ))}
+
+                  {sites!.map((site) => (
+                    <option key={site.id} value={site.id}>
+                      {site.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <label
               className="block text-sm font-medium mb-1"
               style={{ color: "var(--grey-700)" }}
@@ -83,7 +137,7 @@ export function CreateFolderModal({
               Folder name
             </label>
             <input
-              autoFocus
+              autoFocus={!needsSite}
               value={name}
               onChange={(e) => setName(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && handleSave()}

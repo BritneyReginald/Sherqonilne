@@ -35,27 +35,41 @@ const DOC_SELECT = `
 
 /* ----------------------------- FOLDERS ----------------------------- */
 
-export const getFolders = async () => {
-  const result = await pool.query(
-    `SELECT id, name, parent_id FROM document_folders ORDER BY LOWER(name)`,
-  );
+export const getFolders = async (siteIds?: number[]) => {
+  const result = siteIds
+    ? await pool.query(
+        `SELECT id, name, parent_id, site_id
+           FROM document_folders
+          WHERE site_id = ANY($1::int[])
+          ORDER BY LOWER(name)`,
+        [siteIds],
+      )
+    : await pool.query(
+        `SELECT id, name, parent_id, site_id
+           FROM document_folders
+          ORDER BY LOWER(name)`,
+      );
   return result.rows;
 };
 
 export const getFolderById = async (id: number) => {
   const result = await pool.query(
-    `SELECT id, name, parent_id FROM document_folders WHERE id = $1`,
+    `SELECT id, name, parent_id, site_id FROM document_folders WHERE id = $1`,
     [id],
   );
   return result.rows[0];
 };
 
-export const createFolder = async (name: string, parentId: number | null) => {
+export const createFolder = async (
+  name: string,
+  parentId: number | null,
+  siteId: number | null,
+) => {
   const result = await pool.query(
-    `INSERT INTO document_folders (name, parent_id)
-     VALUES ($1, $2)
-     RETURNING id, name, parent_id`,
-    [name, parentId],
+    `INSERT INTO document_folders (name, parent_id, site_id)
+     VALUES ($1, $2, $3)
+     RETURNING id, name, parent_id, site_id`,
+    [name, parentId, siteId],
   );
   return result.rows[0];
 };

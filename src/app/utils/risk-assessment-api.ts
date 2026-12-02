@@ -106,16 +106,16 @@ function dataUrlToBlob(dataUrl: string): Blob {
  */
 export async function saveRiskAssessmentToRegister(params: {
   id?: string;
-  siteId: string;
+  siteId?: string;
   beforeControls: BeforeControlsData;
   afterControls: AfterControlsData | null;
   details: DetailsData & { companyName: string; companyLogo: string };
   pdfBlob: Blob;
 }): Promise<RiskAssessmentRecord> {
+  
   const metadataPayload = {
-    siteId: Number(params.siteId),
+    ...(params.siteId ? { siteId: Number(params.siteId) } : {}),
     assessmentName: params.details.taskDescription,
-    taskDescription: params.details.taskDescription,
     assessors: params.details.assessors,
     assessmentDate: params.details.assessmentDate,
     reviewDate: params.details.assessmentDate,

@@ -40,9 +40,9 @@ export function RiskAssessmentRegisterEnhanced() {
   const [siteOptions, setSiteOptions] = useState<SiteOption[]>([]);
   const [siteId, setSiteId] = useState("");
 
-  const clientSingleSite = isClient && siteOptions.length === 1;
-  const effectiveSiteId =
-    siteId || (clientSingleSite ? siteOptions[0].id : "");
+  // const clientSingleSite = isClient && siteOptions.length === 1;
+  // const effectiveSiteId =
+  //   siteId || (clientSingleSite ? siteOptions[0].id : "");
 
   const loadAssessments = async () => {
     try {
@@ -61,27 +61,14 @@ export function RiskAssessmentRegisterEnhanced() {
   }, []);
 
   useEffect(() => {
-    getSites()
-      .then((data: any[]) => {
-        const all = data.map((s) => ({ id: String(s.id), name: s.name }));
+    if (isClient) return; // clients are pinned to their own site by the backend
 
-        if (clientCompany) {
-          const mine = all.filter(
-            (s) =>
-              s.id === String(clientCompany.id) || s.name === clientCompany.name,
-          );
-          setSiteOptions(
-            mine.length > 0
-              ? mine
-              : [{ id: String(clientCompany.id), name: clientCompany.name }],
-          );
-        } else {
-          setSiteOptions(all);
-        }
-      })
+    getSites()
+      .then((data: any[]) =>
+        setSiteOptions(data.map((s) => ({ id: String(s.id), name: s.name }))),
+      )
       .catch((err) => console.error("Failed to load sites:", err));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [clientCompany?.id]);
+  }, [isClient]);
 
   /* ===============================
      CREATE / EDIT VIEW
@@ -97,7 +84,7 @@ export function RiskAssessmentRegisterEnhanced() {
         )}
 
         {/* Clients with a single site don't need to choose */}
-        {!clientSingleSite && (
+        {!isClient && (
           <div className="mb-4 max-w-md">
             <label className="block text-sm font-medium mb-1 text-white">
               Site this assessment is for *
@@ -125,7 +112,7 @@ export function RiskAssessmentRegisterEnhanced() {
             setSiteId("");
           }}
           onSave={async (newRA) => {
-            if (!effectiveSiteId) {
+            if (!isClient && !siteId) {
               alert("Please select the site this assessment is for.");
               return;
             }
@@ -133,7 +120,7 @@ export function RiskAssessmentRegisterEnhanced() {
               setSaving(true);
               await saveRiskAssessmentToRegister({
                 id: editingRA?.id,
-                siteId: effectiveSiteId,
+                siteId: isClient ? undefined : siteId,
                 beforeControls: newRA.beforeControls,
                 afterControls: newRA.afterControls,
                 details: newRA.details,
@@ -160,7 +147,7 @@ export function RiskAssessmentRegisterEnhanced() {
   =============================== */
 
   // Clients with one site don't need a Site column
-  const showSiteColumn = !clientSingleSite;
+  const showSiteColumn = !isClient;
 
   return (
     <div className="h-full w-full p-6 overflow-y-auto text-gray-900">
@@ -198,7 +185,7 @@ export function RiskAssessmentRegisterEnhanced() {
             <tbody>
               {loading && (
                 <tr>
-                  <td className="px-4 py-3" colSpan={5}>
+                  <td className="px-4 py-3" colSpan={showSiteColumn ? 5 : 4}>
                     Loading…
                   </td>
                 </tr>
@@ -206,7 +193,7 @@ export function RiskAssessmentRegisterEnhanced() {
 
               {!loading && assessments.length === 0 && (
                 <tr>
-                  <td className="px-4 py-3" colSpan={5}>
+                  <td className="px-4 py-3" colSpan={showSiteColumn ? 5 : 4}>
                     No risk assessments yet.
                   </td>
                 </tr>
