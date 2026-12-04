@@ -3,6 +3,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.uploadProfilePictureController = exports.uploadIdDocumentController = exports.deleteEmployeeController = exports.activateEmployeeController = exports.deactivateEmployeeController = exports.editEmployee = exports.getEmployee = exports.getAllEmployees = exports.addEmployee = void 0;
 const employee_1 = require("../models/employee");
 const employeeBlob_1 = require("../config/employeeBlob");
+const siteScope_1 = require("../middleware/siteScope");
 /**
  * Attaches short-lived SAS URLs for any uploaded documents/photos
  * so the frontend never has to know about blob names directly.
@@ -18,6 +19,22 @@ function withFileUrls(row) {
             : null,
     };
 }
+/**
+ * The minimum a dropdown needs (matches mapEmployeeOption on the
+ * frontend). Non-staff never get DOB, address, emergency contacts
+ * or document URLs.
+ */
+function toEmployeeOption(row) {
+    return {
+        id: row.id,
+        employee_number: row.employee_number,
+        full_name: row.full_name,
+        job_title: row.job_title,
+        site_id: row.site_id,
+        site_location: row.site_location,
+        reporting_manager: row.reporting_manager,
+    };
+}
 const addEmployee = async (req, res) => {
     try {
         const saved = await (0, employee_1.createEmployee)(req.body);
@@ -25,18 +42,28 @@ const addEmployee = async (req, res) => {
     }
     catch (error) {
         console.error("Failed to create employee:", error);
-        res.status(500).json({ message: error.message || "Failed to create employee" });
+        res
+            .status(500)
+            .json({ message: error.message || "Failed to create employee" });
     }
 };
 exports.addEmployee = addEmployee;
-const getAllEmployees = async (_req, res) => {
+const getAllEmployees = async (req, res) => {
     try {
-        const rows = await (0, employee_1.getEmployees)();
+        // undefined for staff (all sites); the client's / first aider's
+        // own site(s) otherwise.
+        const rows = await (0, employee_1.getEmployees)((0, siteScope_1.siteIdsFor)(req));
+        if (req.user?.role !== "rss_staff") {
+            res.json(rows.map(toEmployeeOption));
+            return;
+        }
         res.json(rows.map(withFileUrls));
     }
     catch (error) {
         console.error("Failed to fetch employees:", error);
-        res.status(500).json({ message: error.message || "Failed to fetch employees" });
+        res
+            .status(500)
+            .json({ message: error.message || "Failed to fetch employees" });
     }
 };
 exports.getAllEmployees = getAllEmployees;
@@ -49,7 +76,9 @@ const getEmployee = async (req, res) => {
     }
     catch (error) {
         console.error("Failed to fetch employee:", error);
-        res.status(500).json({ message: error.message || "Failed to fetch employee" });
+        res
+            .status(500)
+            .json({ message: error.message || "Failed to fetch employee" });
     }
 };
 exports.getEmployee = getEmployee;
@@ -62,7 +91,9 @@ const editEmployee = async (req, res) => {
     }
     catch (error) {
         console.error("Failed to update employee:", error);
-        res.status(500).json({ message: error.message || "Failed to update employee" });
+        res
+            .status(500)
+            .json({ message: error.message || "Failed to update employee" });
     }
 };
 exports.editEmployee = editEmployee;
@@ -75,7 +106,9 @@ const deactivateEmployeeController = async (req, res) => {
     }
     catch (error) {
         console.error("Failed to deactivate employee:", error);
-        res.status(500).json({ message: error.message || "Failed to deactivate employee" });
+        res
+            .status(500)
+            .json({ message: error.message || "Failed to deactivate employee" });
     }
 };
 exports.deactivateEmployeeController = deactivateEmployeeController;
@@ -88,7 +121,9 @@ const activateEmployeeController = async (req, res) => {
     }
     catch (error) {
         console.error("Failed to activate employee:", error);
-        res.status(500).json({ message: error.message || "Failed to activate employee" });
+        res
+            .status(500)
+            .json({ message: error.message || "Failed to activate employee" });
     }
 };
 exports.activateEmployeeController = activateEmployeeController;
@@ -108,7 +143,9 @@ const deleteEmployeeController = async (req, res) => {
     }
     catch (error) {
         console.error("Failed to delete employee:", error);
-        res.status(500).json({ message: error.message || "Failed to delete employee" });
+        res
+            .status(500)
+            .json({ message: error.message || "Failed to delete employee" });
     }
 };
 exports.deleteEmployeeController = deleteEmployeeController;
@@ -136,7 +173,9 @@ const uploadIdDocumentController = async (req, res) => {
     }
     catch (error) {
         console.error("Failed to upload ID document:", error);
-        res.status(500).json({ message: error.message || "Failed to upload ID document" });
+        res
+            .status(500)
+            .json({ message: error.message || "Failed to upload ID document" });
     }
 };
 exports.uploadIdDocumentController = uploadIdDocumentController;
@@ -163,7 +202,9 @@ const uploadProfilePictureController = async (req, res) => {
     }
     catch (error) {
         console.error("Failed to upload profile picture:", error);
-        res.status(500).json({ message: error.message || "Failed to upload profile picture" });
+        res
+            .status(500)
+            .json({ message: error.message || "Failed to upload profile picture" });
     }
 };
 exports.uploadProfilePictureController = uploadProfilePictureController;

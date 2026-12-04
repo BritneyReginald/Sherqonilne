@@ -214,16 +214,17 @@ export function SiteDetails({ site, onBack, onDeleted }: SiteDetailsProps) {
       <div className="rounded-lg p-6 mb-6" style={cardStyle}>
         <div className="flex items-center gap-5">
           {/* Logo */}
+          {/* Logo */}
           <div
-            className="size-24 rounded-lg overflow-hidden flex items-center justify-center"
+            className="size-24 rounded-lg overflow-hidden flex items-center justify-center shrink-0 p-1"
             style={{
-              backgroundColor: colors.background,
+              backgroundColor: "#FFFFFF",
             }}
           >
             <ImageWithFallback
               src={site.logo || "https://placehold.co/200x200"}
               alt={`${site.name} logo`}
-              className="w-full h-full object-cover"
+              className="w-full h-full object-contain"
             />
           </div>
 
@@ -323,10 +324,7 @@ export function SiteDetails({ site, onBack, onDeleted }: SiteDetailsProps) {
       {/* Client Access */}
       <div className="rounded-lg p-6 mb-6" style={cardStyle}>
         <div className="flex items-center gap-3 mb-2">
-          <KeyRound
-            className="size-5"
-            style={{ color: "var(--brand-blue)" }}
-          />
+          <KeyRound className="size-5" style={{ color: "var(--brand-blue)" }} />
 
           <h2
             className="text-lg font-semibold"
@@ -372,8 +370,8 @@ export function SiteDetails({ site, onBack, onDeleted }: SiteDetailsProps) {
                     </strong>
                   ) : (
                     <span>
-                      Not available — use Reset Password below to generate a
-                      new one
+                      Not available — use Reset Password below to generate a new
+                      one
                     </span>
                   )}
                 </p>
@@ -447,10 +445,7 @@ export function SiteDetails({ site, onBack, onDeleted }: SiteDetailsProps) {
           border: "1px solid rgba(239,68,68,0.25)",
         }}
       >
-        <h2
-          className="text-lg font-semibold mb-2"
-          style={{ color: "#EF4444" }}
-        >
+        <h2 className="text-lg font-semibold mb-2" style={{ color: "#EF4444" }}>
           Danger Zone
         </h2>
 

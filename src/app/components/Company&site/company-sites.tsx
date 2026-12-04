@@ -570,15 +570,15 @@ export function CompanySites() {
                     {/* Logo + Site Name */}
                     <div className="flex items-center gap-4 mb-5">
                       <div
-                        className="size-16 rounded-lg overflow-hidden flex items-center justify-center shrink-0"
+                        className="size-16 rounded-lg overflow-hidden flex items-center justify-center shrink-0 p-1"
                         style={{
-                          backgroundColor: colors.background,
+                          backgroundColor: "#FFFFFF",
                         }}
                       >
                         <ImageWithFallback
                           src={site.logo || PLACEHOLDER_LOGO}
                           alt={`${site.name} logo`}
-                          className="w-full h-full object-cover"
+                          className="w-full h-full object-contain"
                         />
                       </div>
 
