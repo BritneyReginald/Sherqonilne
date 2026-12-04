@@ -37,20 +37,27 @@ const DOC_SELECT = `
     ON v.document_id = d.id AND v.version_number = d.current_version
 `;
 /* ----------------------------- FOLDERS ----------------------------- */
-const getFolders = async () => {
-    const result = await db_1.default.query(`SELECT id, name, parent_id FROM document_folders ORDER BY LOWER(name)`);
+const getFolders = async (siteIds) => {
+    const result = siteIds
+        ? await db_1.default.query(`SELECT id, name, parent_id, site_id
+           FROM document_folders
+          WHERE site_id = ANY($1::int[])
+          ORDER BY LOWER(name)`, [siteIds])
+        : await db_1.default.query(`SELECT id, name, parent_id, site_id
+           FROM document_folders
+          ORDER BY LOWER(name)`);
     return result.rows;
 };
 exports.getFolders = getFolders;
 const getFolderById = async (id) => {
-    const result = await db_1.default.query(`SELECT id, name, parent_id FROM document_folders WHERE id = $1`, [id]);
+    const result = await db_1.default.query(`SELECT id, name, parent_id, site_id FROM document_folders WHERE id = $1`, [id]);
     return result.rows[0];
 };
 exports.getFolderById = getFolderById;
-const createFolder = async (name, parentId) => {
-    const result = await db_1.default.query(`INSERT INTO document_folders (name, parent_id)
-     VALUES ($1, $2)
-     RETURNING id, name, parent_id`, [name, parentId]);
+const createFolder = async (name, parentId, siteId) => {
+    const result = await db_1.default.query(`INSERT INTO document_folders (name, parent_id, site_id)
+     VALUES ($1, $2, $3)
+     RETURNING id, name, parent_id, site_id`, [name, parentId, siteId]);
     return result.rows[0];
 };
 exports.createFolder = createFolder;

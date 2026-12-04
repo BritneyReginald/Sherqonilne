@@ -4,6 +4,8 @@ exports.restoreDocumentController = exports.listArchivedDocuments = exports.arch
 const archiver_1 = require("archiver");
 const documentLibrary_1 = require("../models/documentLibrary");
 const documentBlob_1 = require("../config/documentBlob");
+const siteResolver_1 = require("../models/siteResolver");
+const siteScope_1 = require("../middleware/siteScope");
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 function optionalDate(value) {
     if (typeof value !== "string" || value.trim() === "")
@@ -16,9 +18,9 @@ function sanitizeZipSegment(name) {
     return name.replace(/[\\/:*?"<>|]/g, "_");
 }
 /* ------------------------------ FOLDERS ------------------------------ */
-const listFolders = async (_req, res) => {
+const listFolders = async (req, res) => {
     try {
-        res.json(await (0, documentLibrary_1.getFolders)());
+        res.json(await (0, documentLibrary_1.getFolders)((0, siteScope_1.siteIdsFor)(req)));
     }
     catch (error) {
         console.error("Failed to fetch folders:", error);
@@ -39,12 +41,36 @@ const addFolder = async (req, res) => {
                 .status(400)
                 .json({ message: "Folder name cannot contain / or \\" });
         }
+        let siteId;
         if (parentId !== null) {
             const parent = await (0, documentLibrary_1.getFolderById)(parentId);
             if (!parent)
                 return res.status(404).json({ message: "Parent folder not found" });
+            siteId = parent.site_id; // sub-folders always inherit the parent's site
         }
-        const folder = await (0, documentLibrary_1.createFolder)(name, parentId);
+        else {
+            const wantsMain = req.body.mainSystem === true || req.body.siteId === null;
+            if (req.body.siteId) {
+                const site = await (0, siteResolver_1.resolveSite)({ siteId: req.body.siteId });
+                if (!site.id) {
+                    return res.status(400).json({ message: "Site not found" });
+                }
+                siteId = site.id;
+            }
+            else if (wantsMain) {
+                // siteIdsFor(req) is set for clients, so only staff get past this
+                if ((0, siteScope_1.siteIdsFor)(req)) {
+                    return res.status(403).json({ message: "Not allowed" });
+                }
+                siteId = null;
+            }
+            else {
+                return res
+                    .status(400)
+                    .json({ message: "Select the site this folder is for" });
+            }
+        }
+        const folder = await (0, documentLibrary_1.createFolder)(name, parentId, siteId);
         res.status(201).json(folder);
     }
     catch (error) {
@@ -54,7 +80,9 @@ const addFolder = async (req, res) => {
                 .json({ message: "A folder with that name already exists here" });
         }
         console.error("Failed to create folder:", error);
-        res.status(500).json({ message: "Failed to create folder" });
+        res
+            .status(error.status ?? 500)
+            .json({ message: error.message || "Failed to create folder" });
     }
 };
 exports.addFolder = addFolder;

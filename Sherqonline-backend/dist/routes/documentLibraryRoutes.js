@@ -37,8 +37,8 @@ documents.param("id", (0, siteScope_1.scopeByIdParam)((0, siteScope_1.lookupSite
          JOIN document_folders f ON f.id = d.folder_id
         WHERE d.id = $1`)));
 // Upload: target folder (and the "updated by" employee, if sent) must be in scope.
-documents.post("/", upload.single("file"), (0, clientGuards_1.requireFolderInScope)("folderId"), (0, clientGuards_1.requireEmployeeInScope)("updatedByEmployeeId", { optional: true }), documentLibraryController_1.uploadDocumentController);
-documents.post("/:id/versions", upload.single("file"), (0, clientGuards_1.requireEmployeeInScope)("updatedByEmployeeId", { optional: true }), documentLibraryController_1.uploadNewVersionController);
+documents.post("/", upload.single("file"), (0, clientGuards_1.requireFolderInScope)("folderId"), (0, clientGuards_1.requireEmployeeInScope)("updatedById"), documentLibraryController_1.uploadDocumentController);
+documents.post("/:id/versions", upload.single("file"), (0, clientGuards_1.requireEmployeeInScope)("updatedById"), documentLibraryController_1.uploadNewVersionController);
 documents.get("/:id/versions", documentLibraryController_1.listVersions);
 documents.get("/:id/url", documentLibraryController_1.getDocumentUrl);
 documents.patch("/:id/archive", documentLibraryController_1.archiveDocumentController);
