@@ -1120,9 +1120,27 @@ CREATE INDEX IF NOT EXISTS idx_training_records_expiry_date
     `);
 
     // No two sibling folders with the same name (case-insensitive)
+    // Which client site owns the folder (NULL = RSS / main system only)
     await client.query(`
-      CREATE UNIQUE INDEX IF NOT EXISTS uniq_document_folder_name
-        ON document_folders (COALESCE(parent_id, 0), LOWER(name));
+      ALTER TABLE document_folders
+        ADD COLUMN IF NOT EXISTS site_id INTEGER REFERENCES sites(id) ON DELETE CASCADE;
+      CREATE INDEX IF NOT EXISTS idx_document_folders_site_id
+        ON document_folders(site_id);
+    `);
+
+    // Which client site owns the folder (NULL = RSS / main system only)
+    await client.query(`
+      ALTER TABLE document_folders
+        ADD COLUMN IF NOT EXISTS site_id INTEGER REFERENCES sites(id) ON DELETE CASCADE;
+      CREATE INDEX IF NOT EXISTS idx_document_folders_site_id
+        ON document_folders(site_id);
+    `);
+
+    // Names are unique per site (replaces the old global index)
+    await client.query(`
+      DROP INDEX IF EXISTS uniq_document_folder_name;
+      CREATE UNIQUE INDEX IF NOT EXISTS uniq_document_folder_name_site
+        ON document_folders (COALESCE(site_id, 0), COALESCE(parent_id, 0), LOWER(name));
     `);
 
     await client.query(`
