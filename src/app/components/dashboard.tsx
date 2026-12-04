@@ -17,6 +17,7 @@ import {
 import { AlertBanner } from "../components/alert-banner";
 import { useAlerts } from "../contexts/alert-context";
 import { useTheme } from "../contexts/theme-context";
+import { useAuth } from "../contexts/auth-context";
 import { useLegalAppointments } from "../contexts/legal-appointments-context";
 import { getRiskAssessments } from "../utils/risk-assessment-api";
 
@@ -39,6 +40,11 @@ interface RiskCard {
   description: string;
   status: "danger" | "warning";
   items: DetailItem[];
+}
+
+interface ClientCompany {
+  id: string | number;
+  name: string;
 }
 
 interface DashboardProps {
@@ -111,6 +117,26 @@ const QUICK_ACTIONS: {
   },
 ];
 
+/**
+ * Quick actions shown on the CLIENT dashboard. The Onboarding page
+ * (inspectors / first aiders) is staff-only, so those buttons would just bounce
+ * a client back to the dashboard. Add "inspector" / "firstAider" here if the
+ * Onboarding page is ever opened up to clients.
+ */
+const CLIENT_QUICK_ACTION_KEYS: OnboardingKey[] = ["employee"];
+
+/* ------------------------------------------------------------------ */
+/* Environmental & Quality compliance (client dashboard)              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * These two boxes have no data source yet, so they show an empty state.
+ * When the modules exist, fill these in with RiskCard objects (same shape
+ * as the Health & Safety cards) and they will render automatically.
+ */
+const ENVIRONMENTAL_CARDS: RiskCard[] = [];
+const QUALITY_CARDS: RiskCard[] = [];
+
 /* ------------------------------------------------------------------ */
 /* Helpers                                                            */
 /* ------------------------------------------------------------------ */
@@ -172,6 +198,39 @@ function statusText(item: DetailItem) {
   return `Due in ${item.days} day${item.days !== 1 ? "s" : ""}`;
 }
 
+/**
+ * Does this record (employee or risk assessment) belong to the client's site?
+ *
+ * Matches on a site/company id or name field. If a record has none of these
+ * fields it does NOT match, so a client never sees data we can't prove is theirs.
+ *
+ * >>> If your API uses different field names, add them to the two lists. <<<
+ */
+function belongsToClient(record: any, company: ClientCompany): boolean {
+  const id = String(company.id);
+  const name = company.name.trim().toLowerCase();
+
+  const idFields = [
+    record.site_id,
+    record.siteId,
+    record.company_id,
+    record.companyId,
+  ];
+  if (idFields.some((v) => v != null && String(v) === id)) return true;
+
+  const nameFields = [
+    record.site,
+    record.site_name,
+    record.siteName,
+    record.company,
+    record.company_name,
+    record.companyName,
+  ];
+  return nameFields.some(
+    (v) => typeof v === "string" && v.trim().toLowerCase() === name,
+  );
+}
+
 /* ------------------------------------------------------------------ */
 /* Component                                                          */
 /* ------------------------------------------------------------------ */
@@ -179,8 +238,14 @@ function statusText(item: DetailItem) {
 export function Dashboard({ onNavigate }: DashboardProps) {
   const { dismissAlert } = useAlerts();
   const { colors } = useTheme();
+  const { user } = useAuth();
   const { appointments: legalAppointments, loading: legalLoading } =
     useLegalAppointments();
+
+  // Clients only ever see their own site's figures
+  const isClient = user?.role === "client";
+  const clientCompany: ClientCompany | null =
+    user?.role === "client" && user.company ? user.company : null;
 
   const [employees, setEmployees] = useState<any[]>([]);
   const [medicals, setMedicals] = useState<any[]>([]);
@@ -272,19 +337,52 @@ export function Dashboard({ onNavigate }: DashboardProps) {
   /* ---------- Derived compliance data ---------- */
 
   const data = useMemo(() => {
-    const activeEmployees = employees.filter((e) => e.status !== "Inactive");
+    /* For clients, narrow every dataset down to their own site first.
+       Employees are matched on site/company; everything else is tied to
+       those employees (or matched directly for risk assessments). */
+    const scopedEmployees = clientCompany
+      ? employees.filter((e) => belongsToClient(e, clientCompany))
+      : employees;
+    const scopedNumbers = new Set(
+      scopedEmployees.map((e) => e.employee_number),
+    );
+    const scopedNames = new Set(scopedEmployees.map((e) => e.full_name));
+
+    const scopedMedicals = clientCompany
+      ? medicals.filter((m) => scopedNumbers.has(m.employee_number))
+      : medicals;
+    const scopedTraining = clientCompany
+      ? training.filter((t) => scopedNumbers.has(t.work_id))
+      : training;
+    const scopedPpe = clientCompany
+      ? ppe.filter((p) => scopedNames.has(p.employee_name))
+      : ppe;
+    const scopedRisk = clientCompany
+      ? riskAssessments.filter((r) => belongsToClient(r, clientCompany))
+      : riskAssessments;
+    const scopedLegal = clientCompany
+      ? legalAppointments.filter((a: any) =>
+          scopedNumbers.has(a.employeeNumber),
+        )
+      : legalAppointments;
+
+    const activeEmployees = scopedEmployees.filter(
+      (e) => e.status !== "Inactive",
+    );
     const inactiveNumbers = new Set(
-      employees
+      scopedEmployees
         .filter((e) => e.status === "Inactive")
         .map((e) => e.employee_number),
     );
     const inactiveNames = new Set(
-      employees.filter((e) => e.status === "Inactive").map((e) => e.full_name),
+      scopedEmployees
+        .filter((e) => e.status === "Inactive")
+        .map((e) => e.full_name),
     );
 
     /* Medicals — newest exam per employee */
     const medicalItems: DetailItem[] = latestBy(
-      medicals.filter((m) => !inactiveNumbers.has(m.employee_number)),
+      scopedMedicals.filter((m) => !inactiveNumbers.has(m.employee_number)),
       (m) => String(m.employee_id ?? m.employee_number),
       (m) => time(m.exam_date),
     )
@@ -299,7 +397,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
 
     /* Training — newest record per employee + certificate */
     const trainingItems: DetailItem[] = latestBy(
-      training.filter((t) => !inactiveNumbers.has(t.work_id)),
+      scopedTraining.filter((t) => !inactiveNumbers.has(t.work_id)),
       (t) => `${t.work_id}|${t.certificate_name}`,
       (t) => time(t.expiry_date),
     )
@@ -314,7 +412,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
 
     /* PPE — newest issue per employee + item (replacement due date) */
     const ppeItems: DetailItem[] = latestBy(
-      ppe.filter((p) => !inactiveNames.has(p.employee_name)),
+      scopedPpe.filter((p) => !inactiveNames.has(p.employee_name)),
       (p) => `${p.employee_name}|${p.ppe_item_name}`,
       (p) => time(p.issue_date),
     )
@@ -328,7 +426,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
       }));
 
     /* Risk assessments — annual review, 12 months after the saved date */
-    const raItems: DetailItem[] = riskAssessments
+    const raItems: DetailItem[] = scopedRisk
       .filter((r) => r.savedDate)
       .map((r) => {
         const due = new Date(r.savedDate);
@@ -344,7 +442,7 @@ export function Dashboard({ onNavigate }: DashboardProps) {
       });
 
     /* Legal appointments — expired, or no document on file */
-    const legalActive = legalAppointments.filter(
+    const legalActive = scopedLegal.filter(
       (a: any) => !inactiveNumbers.has(a.employeeNumber),
     );
     // An appointment is "fulfilled" by either an uploaded signed document
@@ -469,12 +567,20 @@ export function Dashboard({ onNavigate }: DashboardProps) {
 
     return {
       activeCount: activeEmployees.length,
-      inactiveCount: employees.length - activeEmployees.length,
+      inactiveCount: scopedEmployees.length - activeEmployees.length,
       criticalCount,
       upcomingTotal,
       cards,
     };
-  }, [employees, medicals, training, ppe, riskAssessments, legalAppointments]);
+  }, [
+    employees,
+    medicals,
+    training,
+    ppe,
+    riskAssessments,
+    legalAppointments,
+    clientCompany,
+  ]);
 
   const loading = isLoading || legalLoading;
   const show = (n: number) => (loading ? "…" : n.toLocaleString("en-ZA"));
@@ -535,6 +641,139 @@ export function Dashboard({ onNavigate }: DashboardProps) {
     //   color: "var(--compliance-warning)",
     // },
   ];
+
+  /* ---------- Reusable pieces ---------- */
+
+  const quickActions = isClient
+    ? QUICK_ACTIONS.filter((a) => CLIENT_QUICK_ACTION_KEYS.includes(a.key))
+    : QUICK_ACTIONS;
+
+  const renderQuickActionButton = (action: (typeof QUICK_ACTIONS)[number]) => (
+    <button
+      key={action.key}
+      onClick={() => handleOnboard(action.key)}
+      className="w-full p-4 rounded-lg text-left flex items-center gap-4 transition-all hover:scale-[1.02]"
+      style={{ backgroundColor: action.color }}
+    >
+      <div
+        className="p-2 rounded-lg"
+        style={{ backgroundColor: "rgba(255, 255, 255, 0.2)" }}
+      >
+        {action.icon}
+      </div>
+      <div className="flex-1">
+        <p className="font-medium" style={{ color: "white" }}>
+          {action.title}
+        </p>
+        <p className="text-xs" style={{ color: "rgba(255, 255, 255, 0.8)" }}>
+          {action.subtitle}
+        </p>
+      </div>
+    </button>
+  );
+
+  const renderRiskCard = (risk: RiskCard) => {
+    const color =
+      risk.status === "danger"
+        ? "var(--compliance-danger)"
+        : "var(--compliance-warning)";
+    const count = risk.items.length;
+    return (
+      <div
+        key={risk.id}
+        className="p-4 rounded-lg"
+        style={{ backgroundColor: subtleBg }}
+      >
+        <div className="flex items-start justify-between mb-2">
+          <div className="flex-1">
+            <div className="flex items-center gap-2 mb-1">
+              {count > 0 ? (
+                <span
+                  className="px-2 py-0.5 rounded text-xs font-medium"
+                  style={{ backgroundColor: `${color}20`, color }}
+                >
+                  {risk.status === "danger" ? "HIGH RISK" : "WARNING"}
+                </span>
+              ) : (
+                <span
+                  className="px-2 py-0.5 rounded text-xs font-medium"
+                  style={{
+                    backgroundColor: "var(--compliance-success)20",
+                    color: "var(--compliance-success)",
+                  }}
+                >
+                  ALL CLEAR
+                </span>
+              )}
+              <span
+                className="text-2xl font-bold"
+                style={{
+                  color: count > 0 ? color : "var(--compliance-success)",
+                }}
+              >
+                {count}
+              </span>
+            </div>
+            <p className="font-medium mb-1" style={{ color: colors.primaryText }}>
+              {risk.title}
+            </p>
+            <p className="text-xs" style={{ color: colors.subText }}>
+              {risk.description}
+            </p>
+          </div>
+          <button
+            onClick={() => setOpenCard(risk)}
+            disabled={count === 0}
+            className="p-2 rounded-lg transition-opacity hover:opacity-80 disabled:opacity-30 disabled:cursor-not-allowed"
+            style={{ backgroundColor: subtleBg }}
+            aria-label={`View ${risk.title}`}
+          >
+            <ArrowRight className="size-4" style={{ color: "#3B82F6" }} />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  const renderComplianceBox = (
+    title: string,
+    cards: RiskCard[],
+    emptyMessage = "Nothing to show yet.",
+  ) => (
+    <div
+      className="rounded-lg p-6"
+      style={{
+        backgroundColor: colors.surface,
+        borderRadius: "8px",
+        boxShadow: cardShadow,
+      }}
+    >
+      <h2 className="text-xl mb-6" style={{ color: colors.primaryText }}>
+        {title}
+      </h2>
+
+      {loading ? (
+        <div className="flex items-center justify-center gap-2 py-12">
+          <Loader2
+            className="size-5 animate-spin"
+            style={{ color: colors.subText }}
+          />
+          <span className="text-sm" style={{ color: colors.subText }}>
+            Loading compliance data…
+          </span>
+        </div>
+      ) : cards.length === 0 ? (
+        <div
+          className="p-4 rounded-lg text-sm text-center py-10"
+          style={{ backgroundColor: subtleBg, color: colors.subText }}
+        >
+          {emptyMessage}
+        </div>
+      ) : (
+        <div className="space-y-4">{cards.map(renderRiskCard)}</div>
+      )}
+    </div>
+  );
 
   return (
     <div
@@ -631,164 +870,88 @@ export function Dashboard({ onNavigate }: DashboardProps) {
           </div>
         </div>
 
-        {/* Two Column Layout */}
-        <div className="px-8 pb-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
-          {/* Compliance Risks */}
-          <div
-            className="rounded-lg p-6"
-            style={{
-              backgroundColor: colors.surface,
-              borderRadius: "8px",
-              boxShadow: cardShadow,
-            }}
-          >
-            <h2 className="text-xl mb-6" style={{ color: colors.primaryText }}>
-              Compliance Risks & Actions
-            </h2>
-
-            {loading ? (
-              <div className="flex items-center justify-center gap-2 py-12">
-                <Loader2
-                  className="size-5 animate-spin"
-                  style={{ color: colors.subText }}
-                />
-                <span className="text-sm" style={{ color: colors.subText }}>
-                  Loading compliance data…
-                </span>
-              </div>
-            ) : (
-              <div className="space-y-4">
-                {data.cards.map((risk) => {
-                  const color =
-                    risk.status === "danger"
-                      ? "var(--compliance-danger)"
-                      : "var(--compliance-warning)";
-                  const count = risk.items.length;
-                  return (
-                    <div
-                      key={risk.id}
-                      className="p-4 rounded-lg"
-                      style={{ backgroundColor: subtleBg }}
-                    >
-                      <div className="flex items-start justify-between mb-2">
-                        <div className="flex-1">
-                          <div className="flex items-center gap-2 mb-1">
-                            {count > 0 ? (
-                              <span
-                                className="px-2 py-0.5 rounded text-xs font-medium"
-                                style={{ backgroundColor: `${color}20`, color }}
-                              >
-                                {risk.status === "danger"
-                                  ? "HIGH RISK"
-                                  : "WARNING"}
-                              </span>
-                            ) : (
-                              <span
-                                className="px-2 py-0.5 rounded text-xs font-medium"
-                                style={{
-                                  backgroundColor:
-                                    "var(--compliance-success)20",
-                                  color: "var(--compliance-success)",
-                                }}
-                              >
-                                ALL CLEAR
-                              </span>
-                            )}
-                            <span
-                              className="text-2xl font-bold"
-                              style={{
-                                color:
-                                  count > 0
-                                    ? color
-                                    : "var(--compliance-success)",
-                              }}
-                            >
-                              {count}
-                            </span>
-                          </div>
-                          <p
-                            className="font-medium mb-1"
-                            style={{ color: colors.primaryText }}
-                          >
-                            {risk.title}
-                          </p>
-                          <p
-                            className="text-xs"
-                            style={{ color: colors.subText }}
-                          >
-                            {risk.description}
-                          </p>
-                        </div>
-                        <button
-                          onClick={() => setOpenCard(risk)}
-                          disabled={count === 0}
-                          className="p-2 rounded-lg transition-opacity hover:opacity-80 disabled:opacity-30 disabled:cursor-not-allowed"
-                          style={{ backgroundColor: subtleBg }}
-                          aria-label={`View ${risk.title}`}
-                        >
-                          <ArrowRight
-                            className="size-4"
-                            style={{ color: "#3B82F6" }}
-                          />
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Quick Actions */}
-          <div
-            className="rounded-lg p-6"
-            style={{
-              backgroundColor: colors.surface,
-              borderRadius: "8px",
-              boxShadow: cardShadow,
-            }}
-          >
-            <h2 className="text-xl mb-6" style={{ color: colors.primaryText }}>
-              Quick Actions
-            </h2>
-            <div className="space-y-3">
-              {QUICK_ACTIONS.map((action) => (
-                <button
-                  key={action.key}
-                  onClick={() => handleOnboard(action.key)}
-                  className="w-full p-4 rounded-lg text-left flex items-center gap-4 transition-all hover:scale-[1.02]"
-                  style={{ backgroundColor: action.color }}
+        {isClient ? (
+          <>
+            {/* CLIENT LAYOUT: Quick Actions in the middle */}
+            <div className="px-8 pb-6">
+              <div
+                className="rounded-lg p-6"
+                style={{
+                  backgroundColor: colors.surface,
+                  borderRadius: "8px",
+                  boxShadow: cardShadow,
+                }}
+              >
+                <h2
+                  className="text-xl mb-6"
+                  style={{ color: colors.primaryText }}
                 >
-                  <div
-                    className="p-2 rounded-lg"
-                    style={{ backgroundColor: "rgba(255, 255, 255, 0.2)" }}
-                  >
-                    {action.icon}
-                  </div>
-                  <div className="flex-1">
-                    <p className="font-medium" style={{ color: "white" }}>
-                      {action.title}
-                    </p>
-                    <p
-                      className="text-xs"
-                      style={{ color: "rgba(255, 255, 255, 0.8)" }}
-                    >
-                      {action.subtitle}
-                    </p>
-                  </div>
-                </button>
-              ))}
+                  Quick Actions
+                </h2>
+                <div
+                  className="grid gap-3"
+                  style={{
+                    gridTemplateColumns:
+                      "repeat(auto-fit, minmax(240px, 1fr))",
+                  }}
+                >
+                  {quickActions.map(renderQuickActionButton)}
+                </div>
+              </div>
+            </div>
 
-              {/* Upload Documents, Generate Reports and Schedule Audit —
-                  commented out for now, planned for a later update.
+            {/* CLIENT LAYOUT: three compliance boxes */}
+            <div className="px-8 pb-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
+              {renderComplianceBox(
+                "Health & Safety Compliance",
+                data.cards,
+              )}
+              {renderComplianceBox(
+                "Environmental Compliance",
+                ENVIRONMENTAL_CARDS,
+                "Environmental compliance tracking is coming soon.",
+              )}
+              {renderComplianceBox(
+                "Quality Compliance",
+                QUALITY_CARDS,
+                "Quality compliance tracking is coming soon.",
+              )}
+            </div>
+          </>
+        ) : (
+          /* STAFF LAYOUT (unchanged): Compliance Risks + Quick Actions side by side */
+          <div className="px-8 pb-6 grid grid-cols-1 lg:grid-cols-2 gap-6">
+            {renderComplianceBox("Compliance Risks & Actions", data.cards)}
 
-              <button className="w-full p-4 rounded-lg text-left flex items-center gap-4 ..."> Upload Documents </button>
-              <button className="w-full p-4 rounded-lg text-left flex items-center gap-4 ..."> Generate Reports </button>
-              <button className="w-full p-4 rounded-lg text-left flex items-center gap-4 ..."> Schedule Audit </button>
-              */}
+            {/* Quick Actions */}
+            <div
+              className="rounded-lg p-6"
+              style={{
+                backgroundColor: colors.surface,
+                borderRadius: "8px",
+                boxShadow: cardShadow,
+              }}
+            >
+              <h2
+                className="text-xl mb-6"
+                style={{ color: colors.primaryText }}
+              >
+                Quick Actions
+              </h2>
+              <div className="space-y-3">
+                {quickActions.map(renderQuickActionButton)}
+
+                {/* Upload Documents, Generate Reports and Schedule Audit —
+                    commented out for now, planned for a later update.
+
+                <button className="w-full p-4 rounded-lg text-left flex items-center gap-4 ..."> Upload Documents </button>
+                <button className="w-full p-4 rounded-lg text-left flex items-center gap-4 ..."> Generate Reports </button>
+                <button className="w-full p-4 rounded-lg text-left flex items-center gap-4 ..."> Schedule Audit </button>
+                */}
+              </div>
             </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Detail list modal */}
