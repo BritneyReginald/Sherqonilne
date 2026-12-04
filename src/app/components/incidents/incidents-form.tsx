@@ -13,6 +13,8 @@ interface IncidentFormProps {
   incidentNumber: string;
   employees: EmployeeOption[];
   sites: SiteOption[];
+  /** Client portal: the site is fixed server-side, so don't ask for it. */
+  hideSite?: boolean;
   /** Pass the existing record to open the form in Edit mode. */
   initialData?: any;
 }
@@ -23,6 +25,7 @@ export function IncidentForm({
   incidentNumber,
   employees,
   sites,
+  hideSite,
   initialData,
 }: IncidentFormProps) {
   const isEditing = !!initialData;
@@ -83,24 +86,26 @@ export function IncidentForm({
             />
           </div>
 
-          <div>
-            <label className="text-sm text-gray-600">Site:</label>
-            <select
-              value={form.site}
-              onChange={(e) => handleChange("site", e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900"
-            >
-              <option value="">Select Site</option>
-              {siteMissingFromList && (
-                <option value={form.site}>{form.site}</option>
-              )}
-              {sites.map((site) => (
-                <option key={site.id} value={site.name}>
-                  {site.name}
-                </option>
-              ))}
-            </select>
-          </div>
+          {!hideSite && (
+            <div>
+              <label className="text-sm text-gray-600">Site:</label>
+              <select
+                value={form.site}
+                onChange={(e) => handleChange("site", e.target.value)}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900"
+              >
+                <option value="">Select Site</option>
+                {siteMissingFromList && (
+                  <option value={form.site}>{form.site}</option>
+                )}
+                {sites.map((site) => (
+                  <option key={site.id} value={site.name}>
+                    {site.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
 
           <div>
             <label className="text-sm text-gray-600">Date Of Incident:</label>

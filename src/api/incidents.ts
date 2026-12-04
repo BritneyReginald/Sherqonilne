@@ -9,6 +9,23 @@ import {
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3000";
 const BASE_URL = `${API_URL}/api/incidents`;
 
+// Same storage key as the AuthProvider. Pass json=false for multipart
+// uploads so the browser sets the Content-Type boundary itself.
+function authHeaders(json = true): Record<string, string> {
+  let token: string | null = null;
+  try {
+    const stored = localStorage.getItem("sherq_auth");
+    token = stored ? JSON.parse(stored).token : null;
+  } catch {
+    token = null;
+  }
+
+  return {
+    ...(json ? { "Content-Type": "application/json" } : {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+  };
+}
+
 async function handle<T>(res: Response): Promise<T> {
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));
@@ -68,13 +85,15 @@ export async function fetchIncidentRecords(filters?: {
   if (filters?.status) params.set("status", filters.status);
   if (filters?.site) params.set("site", filters.site);
 
-  const res = await fetch(`${BASE_URL}?${params.toString()}`);
+  const res = await fetch(`${BASE_URL}?${params.toString()}`, {
+    headers: authHeaders(),
+  });
   const rows = await handle<any[]>(res);
   return rows.map(normalizeRecord);
 }
 
 export async function fetchIncidentRecord(id: number): Promise<IncidentRecord> {
-  const res = await fetch(`${BASE_URL}/${id}`);
+  const res = await fetch(`${BASE_URL}/${id}`, { headers: authHeaders() });
   const row = await handle<any>(res);
   return normalizeRecord(row);
 }
@@ -127,7 +146,7 @@ export async function createIncidentRecord(
 ): Promise<IncidentRecord> {
   const res = await fetch(BASE_URL, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders(),
     body: JSON.stringify(input),
   });
 
@@ -142,7 +161,7 @@ export async function updateIncidentRecord(
 ): Promise<IncidentRecord> {
   const res = await fetch(`${BASE_URL}/${id}`, {
     method: "PUT",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders(),
     body: JSON.stringify(input),
   });
 
@@ -156,7 +175,7 @@ export async function updateIncidentStatus(
 ): Promise<IncidentRecord> {
   const res = await fetch(`${BASE_URL}/${id}/status`, {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders(),
     body: JSON.stringify({ status }),
   });
 
@@ -165,7 +184,10 @@ export async function updateIncidentStatus(
 }
 
 export async function deleteIncidentRecord(id: number): Promise<void> {
-  const res = await fetch(`${BASE_URL}/${id}`, { method: "DELETE" });
+  const res = await fetch(`${BASE_URL}/${id}`, {
+    method: "DELETE",
+    headers: authHeaders(),
+  });
   await handle(res);
 }
 
@@ -176,7 +198,7 @@ export async function patchInvestigationField(
 ): Promise<IncidentRecord> {
   const res = await fetch(`${BASE_URL}/${id}/investigation`, {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
+    headers: authHeaders(),
     body: JSON.stringify({ [field]: value }),
   });
 
@@ -193,6 +215,7 @@ export async function uploadEvidenceFiles(
 
   const res = await fetch(`${BASE_URL}/${id}/evidence`, {
     method: "POST",
+    headers: authHeaders(false),
     body: formData,
   });
 
@@ -204,7 +227,9 @@ export async function getEvidenceFileUrl(
   recordId: number,
   fileId: number,
 ): Promise<{ url: string; fileName: string }> {
-  const res = await fetch(`${BASE_URL}/${recordId}/evidence/${fileId}/url`);
+  const res = await fetch(`${BASE_URL}/${recordId}/evidence/${fileId}/url`, {
+    headers: authHeaders(),
+  });
   return handle(res);
 }
 

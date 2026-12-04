@@ -21,21 +21,23 @@ import {
 } from "../middleware/authMiddleware";
 import { scopeByIdParam, lookupSite } from "../middleware/siteScope";
 
-// In-memory storage — files are streamed straight to Azure Blob in
+// In-memory storage: files are streamed straight to Azure Blob in
 // the controller, same as the medicals upload path.
 const upload = multer({ storage: multer.memoryStorage() });
 
 const router = Router();
 
-// first_aider is allowed to read and edit records for THEIR sites
-// (to sign first-aid entries). Remove it here if first aiders should
-// use a different endpoint.
+// All roles that can touch this module. Per-route authorize() calls
+// below narrow it further. scopeSites limits clients/first aiders to
+// their own sites.
 router.use(
   authenticate,
   authorize("rss_staff", "client", "first_aider"),
   scopeSites,
 );
 
+// Every route with :id is site-checked here, so a client can never
+// read or change another site's record.
 router.param(
   "id",
   scopeByIdParam(
@@ -43,38 +45,46 @@ router.param(
   ),
 );
 
-// Reads
+// Reads (staff, clients, first aiders)
 router.get("/", getAllIncidentRecords);
 router.get("/:id", getIncidentRecord);
 router.get("/:id/evidence/:fileId/url", getEvidenceFileUrl);
 
-// Create / delete / workflow: RSS staff only
-router.post("/", authorize("rss_staff"), addIncidentRecord);
-router.delete("/:id", authorize("rss_staff"), deleteIncidentRecordController);
+// Create / delete / workflow (staff + clients)
+router.post("/", authorize("rss_staff", "client"), addIncidentRecord);
+router.delete(
+  "/:id",
+  authorize("rss_staff", "client"),
+  deleteIncidentRecordController,
+);
 router.patch(
   "/:id/status",
-  authorize("rss_staff"),
+  authorize("rss_staff", "client"),
   updateIncidentStatusController,
 );
 router.patch(
   "/:id/investigation",
-  authorize("rss_staff"),
+  authorize("rss_staff", "client"),
   updateInvestigationController,
 );
 
-// Edit: staff, plus first aiders (site-checked above)
-router.put("/:id", authorize("rss_staff", "first_aider"), editIncidentRecord);
+// Edit: staff, clients, plus first aiders (to sign first-aid entries)
+router.put(
+  "/:id",
+  authorize("rss_staff", "client", "first_aider"),
+  editIncidentRecord,
+);
 
-// Evidence files
+// Evidence files (staff + clients)
 router.post(
   "/:id/evidence",
-  authorize("rss_staff"),
+  authorize("rss_staff", "client"),
   upload.array("files"),
   uploadEvidenceController,
 );
 router.delete(
   "/:id/evidence/:fileId",
-  authorize("rss_staff"),
+  authorize("rss_staff", "client"),
   deleteEvidenceFileController,
 );
 

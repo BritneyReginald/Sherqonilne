@@ -26,6 +26,8 @@ interface InjuryFormProps {
   incidentNumber: string;
   employees: EmployeeOption[];
   sites: SiteOption[];
+  /** Client portal: the site is fixed server-side, so don't ask for it. */
+  hideSite?: boolean;
   /** Pass the existing record to open the form in Edit mode. */
   initialData?: any;
 }
@@ -63,19 +65,24 @@ export function InjuryForm({
   incidentNumber,
   employees,
   sites,
+  hideSite,
   initialData,
 }: InjuryFormProps) {
   const isEditing = !!initialData;
 
   // In Edit mode jump straight to the right step for this record.
   const [step, setStep] = useState<InjuryType>(
-    initialData ? (isFirstAidRecord(initialData) ? "firstAid" : "hospital") : null,
+    initialData
+      ? isFirstAidRecord(initialData)
+        ? "firstAid"
+        : "hospital"
+      : null,
   );
   const [firstAiderAuth, setFirstAiderAuth] =
     useState<FirstAiderIdentity | null>(null);
 
   // Shared site for a First Aid log (the log itself isn't per-entry
-  // located — the entries within it are for the same site/shift).
+  // located; the entries within it are for the same site/shift).
   const [firstAidSite, setFirstAidSite] = useState(initialData?.site ?? "");
 
   // form state (for hospital case)
@@ -242,6 +249,7 @@ export function InjuryForm({
         employees={employees}
         site={firstAidSite}
         sites={sites}
+        hideSite={hideSite}
         firstAider={firstAiderAuth!}
         onSiteChange={setFirstAidSite}
         handleTableChange={handleTableChange}
@@ -275,24 +283,27 @@ export function InjuryForm({
             className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900 focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
         </div>
-        <div>
-          <label className="text-sm text-gray-600">Site:</label>
-          <select
-            value={form.site}
-            onChange={(e) => handleChange("site", e.target.value)}
-            className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900"
-          >
-            <option value="">Select Site</option>
-            {siteMissingFromList && (
-              <option value={form.site}>{form.site}</option>
-            )}
-            {sites.map((s) => (
-              <option key={s.id} value={s.name}>
-                {s.name}
-              </option>
-            ))}
-          </select>
-        </div>
+
+        {!hideSite && (
+          <div>
+            <label className="text-sm text-gray-600">Site:</label>
+            <select
+              value={form.site}
+              onChange={(e) => handleChange("site", e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white text-gray-900"
+            >
+              <option value="">Select Site</option>
+              {siteMissingFromList && (
+                <option value={form.site}>{form.site}</option>
+              )}
+              {sites.map((s) => (
+                <option key={s.id} value={s.name}>
+                  {s.name}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
 
         <div>
           <label className="text-sm text-gray-600">Date Of Incident:</label>

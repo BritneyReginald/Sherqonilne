@@ -13,7 +13,7 @@ import {
 } from "./types";
 import {
   createIncidentRecord,
-  updateIncidentRecord, // NEW — see snippets.md
+  updateIncidentRecord,
   deleteIncidentRecord,
   fetchIncidentRecords,
   fetchIncidentRecord,
@@ -24,6 +24,7 @@ import {
 } from "../../../api/incidents";
 import { getEmployees, EmployeeOption } from "../../../api/employees";
 import { getSites } from "../../../api/siteAPI";
+import { useAuth } from "../../contexts/auth-context";
 
 type ViewType =
   | "registry"
@@ -43,6 +44,11 @@ interface SiteOption {
 type PendingPatch = { recordId: number; field: string; value: any };
 
 export default function Incidents() {
+  const { user } = useAuth();
+  // Client portal: no site pickers anywhere, the backend pins every
+  // record to the client's own site and the register is already scoped.
+  const isClient = user?.role === "client";
+
   const [incidentCategory, setIncidentCategory] = useState<string | null>(null);
   const [view, setView] = useState<ViewType>("registry");
   const [records, setRecords] = useState<IncidentRecord[]>([]);
@@ -84,22 +90,26 @@ export default function Incidents() {
       .then((data) => !cancelled && setEmployees(data))
       .catch((err) => console.error("Failed to load employees", err));
 
-    getSites()
-      .then(
-        (data: any[]) =>
-          !cancelled &&
-          setSites(data.map((s) => ({ id: String(s.id), name: s.name }))),
-      )
-      .catch((err) => console.error("Failed to load sites", err));
+    // Clients never pick a site, so they don't need the site list.
+    if (!isClient) {
+      getSites()
+        .then(
+          (data: any[]) =>
+            !cancelled &&
+            setSites(data.map((s) => ({ id: String(s.id), name: s.name }))),
+        )
+        .catch((err) => console.error("Failed to load sites", err));
+    }
 
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [isClient]);
 
   // Numbers are derived from the records themselves (max existing
   // number of that type + 1), so they stay correct across refreshes
-  // and deletions instead of drifting local counters.
+  // and deletions instead of drifting local counters. For a client the
+  // records are only their own, so their numbering is their own too.
   const nextIncidentNumber = getNextRecordNumber(records, "incident", "INC");
   const nextNcrNumber = getNextRecordNumber(records, "ncr", "NCR");
   const nextInjuryNumber = getNextRecordNumber(records, "injury", "INJ");
@@ -112,7 +122,7 @@ export default function Incidents() {
   const addRecord = async (data: any) => {
     // InjuryForm's First Aid step submits { type: "firstAid", ... }
     // directly (it isn't gated by `view`, since both injury steps
-    // share the "injury" view) — detect it up front.
+    // share the "injury" view), so detect it up front.
     const isFirstAid = data.type === "firstAid";
 
     // When editing, the record's own type wins.
@@ -174,6 +184,7 @@ export default function Incidents() {
           identifiedBy: data.identifiedBy,
           department: data.department,
           incidentDate: data.dateIdentified,
+          site: data.site, // ignored for clients, the backend assigns theirs
         };
       } else {
         // injury (hospital-case step)
@@ -208,7 +219,11 @@ export default function Incidents() {
       backToRegistry();
     } catch (err) {
       console.error("Failed to save record", err);
-      alert("Couldn't save that record — check your connection and try again.");
+      alert(
+        err instanceof Error
+          ? err.message
+          : "Couldn't save that record, check your connection and try again.",
+      );
     }
   };
 
@@ -380,7 +395,7 @@ export default function Incidents() {
   };
 
   // The registry list doesn't carry investigation detail, so fetch the
-  // full record first — otherwise saved investigation data wouldn't show.
+  // full record first, otherwise saved investigation data wouldn't show.
   const openInvestigation = async (record: IncidentRecord) => {
     try {
       const freshRecord = await fetchIncidentRecord(record.id);
@@ -483,6 +498,14 @@ export default function Incidents() {
               </thead>
 
               <tbody>
+                {records.length === 0 && (
+                  <tr>
+                    <td colSpan={5} className="p-6 text-center text-gray-500">
+                      No records yet.
+                    </td>
+                  </tr>
+                )}
+
                 {records.map((record) => (
                   <tr key={record.id} className="border-t hover:bg-gray-50">
                     <td className="p-3 capitalize">{record.type}</td>
@@ -572,6 +595,7 @@ export default function Incidents() {
             incidentNumber={editingRecord?.title || nextIncidentNumber}
             employees={employees}
             sites={sites}
+            hideSite={isClient}
             initialData={editingRecord ?? undefined}
           />
         </>
@@ -598,6 +622,8 @@ export default function Incidents() {
             key={editingRecord?.id ?? "new-ncr"}
             onSubmit={addRecord}
             ncrNumber={editingRecord?.title || nextNcrNumber}
+            sites={sites}
+            hideSite={isClient}
             initialData={editingRecord ?? undefined}
           />
         </>
@@ -618,6 +644,7 @@ export default function Incidents() {
             incidentNumber={editingRecord?.title || nextInjuryNumber}
             employees={employees}
             sites={sites}
+            hideSite={isClient}
             onBack={backToRegistry}
             initialData={editingRecord ?? undefined}
             onSubmit={(data: any) => addRecord(data)}

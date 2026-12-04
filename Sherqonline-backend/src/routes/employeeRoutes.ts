@@ -13,6 +13,13 @@ import {
   uploadProfilePictureController,
 } from "../controllers/employeeController";
 
+import {
+  authenticate,
+  authorize,
+  scopeSites,
+} from "../middleware/authMiddleware";
+import { scopeByIdParam, lookupSite } from "../middleware/siteScope";
+
 const router = Router();
 
 const upload = multer({
@@ -20,35 +27,63 @@ const upload = multer({
   limits: { fileSize: 10 * 1024 * 1024 }, // 10MB
 });
 
-// Create
-router.post("/", addEmployee);
+// If authenticate is already applied where this router is mounted,
+// you can drop it here, but scopeSites must run before any handler.
+router.use(authenticate, scopeSites);
 
-// Read
-router.get("/", getAllEmployees);
-router.get("/:id", getEmployee);
+// Every :id route is site-checked, so a scoped user can't touch
+// another site's employee by guessing ids.
+router.param(
+  "id",
+  scopeByIdParam(lookupSite("SELECT site_id FROM employees WHERE id = $1")),
+);
 
-// Update
-router.patch("/:id", editEmployee);
+// ---------------- Read ----------------
+// List: staff see all; clients and first aiders only their own site(s)
+// (and a slim shape, see the controller).
+router.get(
+  "/",
+  authorize("rss_staff", "client", "first_aider"),
+  getAllEmployees,
+);
 
-// File uploads
+// Full employee record: staff only. Add "client" here if your client
+// portal has an employee detail page.
+router.get("/:id", authorize("rss_staff"), getEmployee);
+
+// ---------------- Write: staff only ----------------
+router.post("/", authorize("rss_staff"), addEmployee);
+
+router.patch("/:id", authorize("rss_staff"), editEmployee);
+
 router.post(
   "/:id/id-document",
+  authorize("rss_staff"),
   upload.single("idDocument"),
   uploadIdDocumentController,
 );
 router.post(
   "/:id/profile-picture",
+  authorize("rss_staff"),
   upload.single("profilePicture"),
   uploadProfilePictureController,
 );
 
 // Soft delete
-router.patch("/:id/deactivate", deactivateEmployeeController);
+router.patch(
+  "/:id/deactivate",
+  authorize("rss_staff"),
+  deactivateEmployeeController,
+);
 
 // Restore a deactivated employee
-router.patch("/:id/activate", activateEmployeeController);
+router.patch(
+  "/:id/activate",
+  authorize("rss_staff"),
+  activateEmployeeController,
+);
 
 // Hard delete
-router.delete("/:id", deleteEmployeeController);
+router.delete("/:id", authorize("rss_staff"), deleteEmployeeController);
 
 export default router;
