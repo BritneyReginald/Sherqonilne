@@ -20,6 +20,8 @@ import {
   LogOut,
   ChevronRight,
   Flame,
+  ArrowLeft,
+  RefreshCw,
 } from "lucide-react";
 import { Dashboard } from "../components/dashboard";
 import { Workforce } from "../components/workforce";
@@ -112,8 +114,7 @@ const navigationItems: NavigationItem[] = [
     id: "fire-equipment",
     label: "Fire Equipment",
     icon: <Flame className="size-5" />,
-    externalUrl:
-      "https://fire.sherq.co.za/",
+    externalUrl: "https://fire.sherq.co.za/",
   },
   {
     id: "risk-assessments",
@@ -238,10 +239,15 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
 
   // Everyone (staff and clients) lands on the dashboard
   const [activeItem, setActiveItem] = useState<string>("dashboard");
+  const [history, setHistory] = useState<string[]>([]);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const [isRefreshing, setIsRefreshing] = useState(false);
+
   useEffect(() => {
     if (!user) return;
 
     setActiveItem("dashboard");
+    setHistory([]);
   }, [user]);
 
   // Safety net: if a client somehow lands on a page they can't see
@@ -251,6 +257,29 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
       setActiveItem("dashboard");
     }
   }, [activeItem, user]);
+
+  // Use this instead of setActiveItem for anything the user clicks,
+  // so the back button knows where they came from.
+  const navigateTo = (id: string) => {
+    if (id === activeItem) return;
+    setHistory((prev) => [...prev, activeItem]);
+    setActiveItem(id);
+  };
+
+  const goBack = () => {
+    if (history.length === 0) return;
+    const previous = history[history.length - 1];
+    setHistory(history.slice(0, -1));
+    setActiveItem(previous);
+  };
+
+  // Remounts the current page so it re-fetches its data. This is not a
+  // browser reload, so the login session is untouched.
+  const handleRefresh = () => {
+    setIsRefreshing(true);
+    setRefreshKey((k) => k + 1);
+    setTimeout(() => setIsRefreshing(false), 600);
+  };
 
   const [expandedItems, setExpandedItems] = useState<string[]>([]);
   useEffect(() => {
@@ -312,10 +341,10 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
           overflow: "hidden",
         }}
       >
-        {/* Logo */}
+        {/* Logo + Back + Log out */}
 
         <div
-          className="h-16 px-6 flex items-center gap-3 border-b"
+          className="h-16 px-4 flex items-center gap-3 border-b"
           style={{
             borderColor:
               colors.background === "#0F172A"
@@ -345,7 +374,7 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
               </div>
 
               <h1
-                className="text-lg font-bold truncate"
+                className="text-lg font-bold truncate flex-1 min-w-0"
                 style={{ color: "var(--brand-blue)" }}
               >
                 {clientCompany.name}
@@ -353,12 +382,56 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
             </>
           ) : (
             <h1
-              className="text-xl font-bold"
+              className="text-xl font-bold flex-1 min-w-0"
               style={{ color: "var(--brand-blue)" }}
             >
               SHERQ Online
             </h1>
           )}
+
+          <div className="flex items-center gap-1 flex-shrink-0">
+            {/* Back button */}
+            <button
+              onClick={goBack}
+              disabled={history.length === 0}
+              className="p-2 rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              aria-label="Go back"
+              title="Back"
+              style={{ backgroundColor: "transparent" }}
+              onMouseEnter={(e) => {
+                if (history.length > 0)
+                  e.currentTarget.style.backgroundColor = "var(--grey-100)";
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.backgroundColor = "transparent";
+              }}
+            >
+              <ArrowLeft
+                className="size-5"
+                style={{ color: colors.primaryText }}
+              />
+            </button>
+
+            {/* Log out button */}
+            <button
+              onClick={logout}
+              className="p-2 rounded-lg transition-colors"
+              aria-label="Log out"
+              title="Log out"
+              style={{ backgroundColor: "transparent" }}
+              onMouseEnter={(e) => {
+                e.currentTarget.style.backgroundColor = "var(--grey-100)";
+              }}
+              onMouseLeave={(e) => {
+                e.currentTarget.style.backgroundColor = "transparent";
+              }}
+            >
+              <LogOut
+                className="size-5"
+                style={{ color: colors.primaryText }}
+              />
+            </button>
+          </div>
         </div>
 
         {/* Navigation Menu */}
@@ -373,7 +446,7 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
                 item={item}
                 activeItem={activeItem}
                 expandedItems={expandedItems}
-                onItemClick={setActiveItem}
+                onItemClick={navigateTo}
                 onToggleExpand={toggleExpanded}
               />
             ))}
@@ -398,7 +471,7 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
                 item={item}
                 activeItem={activeItem}
                 expandedItems={expandedItems}
-                onItemClick={setActiveItem}
+                onItemClick={navigateTo}
                 onToggleExpand={toggleExpanded}
               />
             ))}
@@ -486,7 +559,7 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
             </h2>
           </div>
 
-          {/* Right Side: Search, Notifications & Log out */}
+          {/* Right Side: Search, Notifications & Refresh */}
           <div className="flex items-center gap-4">
             {/* Search Bar (staff only: global search spans every site) */}
             {user?.role !== "client" && (
@@ -674,12 +747,12 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
               )}
             </div>
 
-            {/* Log out (replaces the old "Admin User" dropdown) */}
+            {/* Refresh: reloads the current page's data without logging out */}
             <button
-              onClick={logout}
+              onClick={handleRefresh}
               className="p-2 rounded-lg transition-colors"
-              aria-label="Log out"
-              title="Log out"
+              aria-label="Refresh"
+              title="Refresh"
               style={{ backgroundColor: "transparent" }}
               onMouseEnter={(e) => {
                 e.currentTarget.style.backgroundColor =
@@ -689,76 +762,81 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
                 e.currentTarget.style.backgroundColor = "transparent";
               }}
             >
-              <LogOut className="size-5" style={{ color: navTextColor }} />
+              <RefreshCw
+                className={`size-5 ${isRefreshing ? "animate-spin" : ""}`}
+                style={{ color: navTextColor }}
+              />
             </button>
           </div>
         </header>
 
         {/* Page Content */}
         <main className="flex-1 overflow-auto bg-background">
-          {activeItem === "dashboard" ? (
-            <Dashboard
-              onNavigate={(page, options) => {
-                if (options?.openAddEmployee) {
-                  sessionStorage.setItem("workforce:openAddModal", "1");
-                }
-                setActiveItem(page);
-              }}
-            />
-          ) : activeItem === "company-sites" ? (
-            <CompanySites />
-          ) : activeItem === "workforce" ? (
-            <Workforce />
-          ) : activeItem === "inspectors" ? (
-            <OnboardingPage />
-          ) : activeItem === "appointments" ? (
-            <Appointments />
-          ) : activeItem === "legal-appointments" ? (
-            <LegalAppointments />
-          ) : activeItem === "training" ? (
-            <TrainingMatrix />
-          ) : activeItem === "document-library" ? (
-            <DocumentLibrary />
-          ) : activeItem === "global-training-matrix" ? (
-            <GlobalTrainingMatrix />
-          ) : activeItem === "ppe" ? (
-            <PPERegister />
-          ) : activeItem === "risk-assessments" ? (
-            <RiskAssessmentRegisterEnhanced />
-          ) : activeItem === "risk-assessment-new" ? (
-            <NewRiskAssessment />
-          ) : activeItem === "incidents" ? (
-            <Incidents />
-          ) : activeItem === "medicals" ? (
-            <MedicalSurveillanceEnhanced />
-          ) : activeItem === "analytics" ? (
-            <ReportsAnalytics />
-          ) : activeItem === "system-audit-log" ? (
-            <SystemAuditLog />
-          ) : activeItem === "security-privacy" ? (
-            <SecurityPrivacy />
-          ) : activeItem === "recycle-bin" ? (
-            <RecycleBin />
-          ) : activeItem === "system-settings" ? (
-            <SystemSettings />
-          ) : (
-            <div className="h-full flex items-center justify-center">
-              <div className="text-center">
-                <h2
-                  className="text-2xl mb-2"
-                  style={{ color: "var(--grey-700)" }}
-                >
-                  {activeItem
-                    ? activeItem.charAt(0).toUpperCase() +
-                      activeItem.slice(1).replace("-", " ")
-                    : ""}
-                </h2>
-                <p style={{ color: "var(--grey-500)" }}>
-                  This section is under development
-                </p>
+          <div key={refreshKey} className="h-full">
+            {activeItem === "dashboard" ? (
+              <Dashboard
+                onNavigate={(page, options) => {
+                  if (options?.openAddEmployee) {
+                    sessionStorage.setItem("workforce:openAddModal", "1");
+                  }
+                  navigateTo(page);
+                }}
+              />
+            ) : activeItem === "company-sites" ? (
+              <CompanySites />
+            ) : activeItem === "workforce" ? (
+              <Workforce />
+            ) : activeItem === "inspectors" ? (
+              <OnboardingPage />
+            ) : activeItem === "appointments" ? (
+              <Appointments />
+            ) : activeItem === "legal-appointments" ? (
+              <LegalAppointments />
+            ) : activeItem === "training" ? (
+              <TrainingMatrix />
+            ) : activeItem === "document-library" ? (
+              <DocumentLibrary />
+            ) : activeItem === "global-training-matrix" ? (
+              <GlobalTrainingMatrix />
+            ) : activeItem === "ppe" ? (
+              <PPERegister />
+            ) : activeItem === "risk-assessments" ? (
+              <RiskAssessmentRegisterEnhanced />
+            ) : activeItem === "risk-assessment-new" ? (
+              <NewRiskAssessment />
+            ) : activeItem === "incidents" ? (
+              <Incidents />
+            ) : activeItem === "medicals" ? (
+              <MedicalSurveillanceEnhanced />
+            ) : activeItem === "analytics" ? (
+              <ReportsAnalytics />
+            ) : activeItem === "system-audit-log" ? (
+              <SystemAuditLog />
+            ) : activeItem === "security-privacy" ? (
+              <SecurityPrivacy />
+            ) : activeItem === "recycle-bin" ? (
+              <RecycleBin />
+            ) : activeItem === "system-settings" ? (
+              <SystemSettings />
+            ) : (
+              <div className="h-full flex items-center justify-center">
+                <div className="text-center">
+                  <h2
+                    className="text-2xl mb-2"
+                    style={{ color: "var(--grey-700)" }}
+                  >
+                    {activeItem
+                      ? activeItem.charAt(0).toUpperCase() +
+                        activeItem.slice(1).replace("-", " ")
+                      : ""}
+                  </h2>
+                  <p style={{ color: "var(--grey-500)" }}>
+                    This section is under development
+                  </p>
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </main>
       </div>
     </div>
