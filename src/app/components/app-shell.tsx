@@ -267,7 +267,11 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
   };
 
   const goBack = () => {
-    if (history.length === 0) return;
+    // Nothing left to go back to → return to the login page
+    if (history.length === 0) {
+      logout();
+      return;
+    }
     const previous = history[history.length - 1];
     setHistory(history.slice(0, -1));
     setActiveItem(previous);
@@ -308,13 +312,18 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
   const [showSearchResults, setShowSearchResults] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [showAlertHistory, setShowAlertHistory] = useState(false);
+
+  // After logout() the user is null for a moment before the login page
+  // takes over. All hooks are above this line, so returning here is safe.
+  if (!user) return null;
+
   const visibleNavItems = removeItemsById(
-    filterNavForRole(navigationItems, user!.role),
+    filterNavForRole(navigationItems, user.role),
     HIDDEN_NAV_IDS,
   );
   // Recycle Bin is available to staff and to clients
   const visibleBottomNavItems =
-    user!.role === "rss_staff" || user!.role === "client"
+    user.role === "rss_staff" || user.role === "client"
       ? bottomNavigationItems
       : [];
 
@@ -390,17 +399,15 @@ export function AppShell({ children }: { children?: React.ReactNode }) {
           )}
 
           <div className="flex items-center gap-1 flex-shrink-0">
-            {/* Back button */}
+            {/* Back button: goes to the previous page, or the login page when there is none */}
             <button
               onClick={goBack}
-              disabled={history.length === 0}
-              className="p-2 rounded-lg transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+              className="p-2 rounded-lg transition-colors"
               aria-label="Go back"
-              title="Back"
+              title={history.length === 0 ? "Back to login" : "Back"}
               style={{ backgroundColor: "transparent" }}
               onMouseEnter={(e) => {
-                if (history.length > 0)
-                  e.currentTarget.style.backgroundColor = "var(--grey-100)";
+                e.currentTarget.style.backgroundColor = "var(--grey-100)";
               }}
               onMouseLeave={(e) => {
                 e.currentTarget.style.backgroundColor = "transparent";
