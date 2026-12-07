@@ -25,16 +25,16 @@ router.param("id", (0, siteScope_1.scopeByIdParam)((0, siteScope_1.lookupSite)("
 router.get("/", (0, authMiddleware_1.authorize)("rss_staff", "client", "first_aider"), employeeController_1.getAllEmployees);
 // Full employee record: staff only. Add "client" here if your client
 // portal has an employee detail page.
-router.get("/:id", (0, authMiddleware_1.authorize)("rss_staff"), employeeController_1.getEmployee);
+router.get("/:id", (0, authMiddleware_1.authorize)("rss_staff", "client"), employeeController_1.getEmployee);
 // ---------------- Write: staff only ----------------
-router.post("/", (0, authMiddleware_1.authorize)("rss_staff"), employeeController_1.addEmployee);
-router.patch("/:id", (0, authMiddleware_1.authorize)("rss_staff"), employeeController_1.editEmployee);
-router.post("/:id/id-document", (0, authMiddleware_1.authorize)("rss_staff"), upload.single("idDocument"), employeeController_1.uploadIdDocumentController);
-router.post("/:id/profile-picture", (0, authMiddleware_1.authorize)("rss_staff"), upload.single("profilePicture"), employeeController_1.uploadProfilePictureController);
+router.post("/", (0, authMiddleware_1.authorize)("rss_staff", "client"), employeeController_1.addEmployee);
+router.patch("/:id", (0, authMiddleware_1.authorize)("rss_staff", "client"), employeeController_1.editEmployee);
+router.post("/:id/id-document", (0, authMiddleware_1.authorize)("rss_staff", "client"), upload.single("idDocument"), employeeController_1.uploadIdDocumentController);
+router.post("/:id/profile-picture", (0, authMiddleware_1.authorize)("rss_staff", "client"), upload.single("profilePicture"), employeeController_1.uploadProfilePictureController);
 // Soft delete
-router.patch("/:id/deactivate", (0, authMiddleware_1.authorize)("rss_staff"), employeeController_1.deactivateEmployeeController);
+router.patch("/:id/deactivate", (0, authMiddleware_1.authorize)("rss_staff", "client"), employeeController_1.deactivateEmployeeController);
 // Restore a deactivated employee
-router.patch("/:id/activate", (0, authMiddleware_1.authorize)("rss_staff"), employeeController_1.activateEmployeeController);
+router.patch("/:id/activate", (0, authMiddleware_1.authorize)("rss_staff", "client"), employeeController_1.activateEmployeeController);
 // Hard delete
-router.delete("/:id", (0, authMiddleware_1.authorize)("rss_staff"), employeeController_1.deleteEmployeeController);
+router.delete("/:id", (0, authMiddleware_1.authorize)("rss_staff", "client"), employeeController_1.deleteEmployeeController);
 exports.default = router;

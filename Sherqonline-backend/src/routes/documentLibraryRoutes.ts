@@ -4,8 +4,10 @@ import multer from "multer";
 import {
   listFolders,
   addFolder,
+  editFolder,
   downloadFolderZip,
   listDocuments,
+  editDocument,
   uploadDocumentController,
   uploadNewVersionController,
   listVersions,
@@ -60,6 +62,14 @@ folders.post(
   addFolder,
 );
 
+// Rename and/or move. The folder itself is scope-checked by the ":id" param;
+// the destination (parentId) must also be one of the caller's folders.
+folders.patch(
+  "/:id",
+  requireFolderInScope("parentId", { optional: true }),
+  editFolder,
+);
+
 folders.get("/:id/documents", listDocuments);
 folders.get("/:id/download", downloadFolderZip);
 
@@ -95,6 +105,8 @@ documents.post(
 );
 documents.get("/:id/versions", listVersions);
 documents.get("/:id/url", getDocumentUrl);
+// Edit name / expiry date / last updated date (no new file)
+documents.patch("/:id", editDocument);
 documents.patch("/:id/archive", archiveDocumentController);
 // Restore stays RSS-only
 documents.patch("/:id/restore", authorize("rss_staff"), restoreDocumentController);

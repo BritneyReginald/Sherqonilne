@@ -27,6 +27,9 @@ folders.get("/", documentLibraryController_1.listFolders); // controller must fi
 // top-level folder is stamped with their site. Controller: store
 // body.siteId on top-level folders, and copy the parent's site_id onto sub-folders.
 folders.post("/", (0, clientGuards_1.requireFolderInScope)("parentId", { optional: true }), clientGuards_1.forceClientSite, documentLibraryController_1.addFolder);
+// Rename and/or move. The folder itself is scope-checked by the ":id" param;
+// the destination (parentId) must also be one of the caller's folders.
+folders.patch("/:id", (0, clientGuards_1.requireFolderInScope)("parentId", { optional: true }), documentLibraryController_1.editFolder);
 folders.get("/:id/documents", documentLibraryController_1.listDocuments);
 folders.get("/:id/download", documentLibraryController_1.downloadFolderZip);
 /* ----------------------------- documents ----------------------------- */
@@ -41,6 +44,8 @@ documents.post("/", upload.single("file"), (0, clientGuards_1.requireFolderInSco
 documents.post("/:id/versions", upload.single("file"), (0, clientGuards_1.requireEmployeeInScope)("updatedById"), documentLibraryController_1.uploadNewVersionController);
 documents.get("/:id/versions", documentLibraryController_1.listVersions);
 documents.get("/:id/url", documentLibraryController_1.getDocumentUrl);
+// Edit name / expiry date / last updated date (no new file)
+documents.patch("/:id", documentLibraryController_1.editDocument);
 documents.patch("/:id/archive", documentLibraryController_1.archiveDocumentController);
 // Restore stays RSS-only
 documents.patch("/:id/restore", (0, authMiddleware_1.authorize)("rss_staff"), documentLibraryController_1.restoreDocumentController);

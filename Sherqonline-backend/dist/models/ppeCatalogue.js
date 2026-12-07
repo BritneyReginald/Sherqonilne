@@ -10,9 +10,10 @@ exports.updateCatalogueItem = updateCatalogueItem;
 exports.deleteCatalogueItem = deleteCatalogueItem;
 exports.stockByName = stockByName;
 exports.decrementStockWithClient = decrementStockWithClient;
+exports.incrementStockWithClient = incrementStockWithClient;
 // models/ppeCatalogue.ts
 const db_1 = __importDefault(require("../config/db"));
-const ppeSizes_1 = require("../config/ppeSizes"); // adjust path to where you put ppeSizes.ts
+const ppeSizes_1 = require("../config/ppeSizes");
 const ppeTypes_1 = require("../config/ppeTypes");
 const httpError = (status, message) => Object.assign(new Error(message), { status });
 // stock_level is the total: the sum of size rows for sized items,
@@ -127,7 +128,8 @@ async function applyStockWithClient(client, itemId, mode, entries) {
     }
 }
 // Stock in by dropdown choice. `itemName` must be one of PPE_TYPES. The catalogue row
-// is created on first use (category + sizing come from PPE_TYPES, never from the client).
+// is created on first use (category, sizing and replacement cycle come from
+// PPE_TYPES, never from the client).
 async function stockByName(itemName, mode, entries, siteId) {
     const type = ppeTypes_1.PPE_TYPES.find((t) => t.name === itemName);
     if (!type)
@@ -138,10 +140,10 @@ async function stockByName(itemName, mode, entries, siteId) {
         await client.query("BEGIN");
         const up = await client.query(`INSERT INTO ppe_catalogue_items
          (item_name, category, size_type, replacement_days, stock_level, min_stock_level, site_id)
-       VALUES ($1,$2,$3,180,0,0,$4)
+       VALUES ($1,$2,$3,$4,0,0,$5)
        ON CONFLICT ((COALESCE(site_id, 0)), item_name)
        DO UPDATE SET item_name = EXCLUDED.item_name
-       RETURNING id`, [type.name, type.category, type.sizeType, siteId]);
+       RETURNING id`, [type.name, type.category, type.sizeType, type.replacementDays, siteId]);
         itemId = up.rows[0].id;
         await applyStockWithClient(client, itemId, mode, entries);
         await client.query("COMMIT");
@@ -173,4 +175,18 @@ async function decrementStockWithClient(client, itemId, quantity = 1, size) {
     if (!res.rows[0])
         throw httpError(400, "Not enough stock.");
     return res.rows[0];
+}
+// The opposite of decrementStockWithClient. Used when an issued record is
+// edited and the old item/size goes back on the shelf.
+async function incrementStockWithClient(client, itemId, quantity = 1, size) {
+    if (size) {
+        await client.query(`INSERT INTO ppe_item_sizes (item_id, size, quantity)
+       VALUES ($1,$2,$3)
+       ON CONFLICT (item_id, size) DO UPDATE
+       SET quantity = ppe_item_sizes.quantity + EXCLUDED.quantity`, [itemId, size, quantity]);
+        return;
+    }
+    await client.query(`UPDATE ppe_catalogue_items
+     SET stock_level = stock_level + $2, updated_at = CURRENT_TIMESTAMP
+     WHERE id = $1`, [itemId, quantity]);
 }

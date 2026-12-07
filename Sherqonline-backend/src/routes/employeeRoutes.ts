@@ -49,22 +49,22 @@ router.get(
 
 // Full employee record: staff only. Add "client" here if your client
 // portal has an employee detail page.
-router.get("/:id", authorize("rss_staff"), getEmployee);
+router.get("/:id", authorize("rss_staff", "client"), getEmployee);
 
 // ---------------- Write: staff only ----------------
-router.post("/", authorize("rss_staff"), addEmployee);
+router.post("/", authorize("rss_staff", "client"), addEmployee);
 
-router.patch("/:id", authorize("rss_staff"), editEmployee);
+router.patch("/:id", authorize("rss_staff", "client"), editEmployee);
 
 router.post(
   "/:id/id-document",
-  authorize("rss_staff"),
+  authorize("rss_staff", "client"),
   upload.single("idDocument"),
   uploadIdDocumentController,
 );
 router.post(
   "/:id/profile-picture",
-  authorize("rss_staff"),
+  authorize("rss_staff", "client"),
   upload.single("profilePicture"),
   uploadProfilePictureController,
 );
@@ -72,18 +72,18 @@ router.post(
 // Soft delete
 router.patch(
   "/:id/deactivate",
-  authorize("rss_staff"),
+  authorize("rss_staff", "client"),
   deactivateEmployeeController,
 );
 
 // Restore a deactivated employee
 router.patch(
   "/:id/activate",
-  authorize("rss_staff"),
+  authorize("rss_staff", "client"),
   activateEmployeeController,
 );
 
 // Hard delete
-router.delete("/:id", authorize("rss_staff"), deleteEmployeeController);
+router.delete("/:id", authorize("rss_staff", "client"), deleteEmployeeController);
 
 export default router;

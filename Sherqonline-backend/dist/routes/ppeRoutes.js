@@ -26,6 +26,8 @@ transactions.post("/", (0, authMiddleware_1.authorize)("rss_staff", "client"), (
 // "archived" is matched as an id.
 transactions.get("/archived", (0, authMiddleware_1.authorize)("rss_staff"), ppeTransactionController_1.listArchivedPPETransactions);
 transactions.get("/:id", ppeTransactionController_1.getPPETransaction);
+// Fix a mistake on an issued record (item, size, condition, issue date)
+transactions.patch("/:id", (0, authMiddleware_1.authorize)("rss_staff"), ppeTransactionController_1.editPPETransactionController);
 transactions.post("/:id/restore", (0, authMiddleware_1.authorize)("rss_staff"), ppeTransactionController_1.restorePPETransactionController);
 // transactions.delete(
 //   "/:id",

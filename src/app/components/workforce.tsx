@@ -40,6 +40,87 @@ interface SiteOption {
   name: string;
 }
 
+/* ------------------------------------------------------------------ */
+/* Auth helpers                                                       */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Reads the logged-in user's role (rss_staff / client / ...) from the
+ * stored login. Falls back to decoding the JWT payload. If your app
+ * already exposes the role through an auth context, you can replace
+ * this with that hook.
+ */
+function getAuthRole(): string | null {
+  try {
+    const stored = localStorage.getItem("sherq_auth");
+    if (!stored) return null;
+    const parsed = JSON.parse(stored);
+
+    const direct = parsed?.user?.role ?? parsed?.role;
+    if (direct) return String(direct);
+
+    const token: string | undefined = parsed?.token;
+    if (token) {
+      const payload = JSON.parse(
+        atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")),
+      );
+      return payload?.role ?? null;
+    }
+  } catch {
+    // fall through
+  }
+  return null;
+}
+
+/**
+ * fetch() that always sends the login token. Content-Type is only set
+ * for JSON bodies, so FormData uploads keep their multipart boundary.
+ */
+function apiFetch(url: string, init: RequestInit = {}) {
+  let token: string | null = null;
+  try {
+    const stored = localStorage.getItem("sherq_auth");
+    token = stored ? JSON.parse(stored).token : null;
+  } catch {
+    token = null;
+  }
+
+  const headers = new Headers(init.headers);
+  if (token) headers.set("Authorization", `Bearer ${token}`);
+  if (
+    typeof init.body === "string" &&
+    !headers.has("Content-Type")
+  ) {
+    headers.set("Content-Type", "application/json");
+  }
+
+  return fetch(url, { ...init, headers });
+}
+
+/** Pulls a readable message out of a failed response. */
+async function readError(response: Response, fallback: string) {
+  const text = await response.text().catch(() => "");
+  try {
+    const data = JSON.parse(text);
+    return data.message || data.error || fallback;
+  } catch {
+    return text || fallback;
+  }
+}
+
+/**
+ * useSiteFilter may not have a provider in the client portal. Calling
+ * it inside try/catch keeps the page working there; it returns the
+ * same thing on every render, so hook order stays stable.
+ */
+function useOptionalSiteFilter() {
+  try {
+    return useSiteFilter();
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Maps a raw DB row (snake_case, as returned by the /employees API)
  * into the frontend Employee shape (camelCase). This is the single
@@ -91,17 +172,6 @@ const escapeHtml = (value: unknown) =>
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;");
 
-const registerHeaders = [
-  "Employee ID",
-  "Full Name",
-  "Job Title",
-  "Site Location",
-  "Employment Type",
-  "Worker Type",
-  "Compliance Status",
-  "Status",
-];
-
 function downloadBlob(blob: Blob, fileName: string) {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
@@ -116,12 +186,20 @@ function downloadBlob(blob: Blob, fileName: string) {
 export function Workforce() {
   const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3000";
   const { colors } = useTheme();
-  const { selectedSite } = useSiteFilter();
+  const siteFilterContext = useOptionalSiteFilter();
+  const selectedSite = siteFilterContext?.selectedSite ?? null;
+
+  // The client portal never deals with sites. Only the main app
+  // (RSS staff) filters by, shows, and assigns a site.
+  const [role] = useState<string | null>(getAuthRole);
+  const isClient = role === "client";
+  const showSites = !isClient;
+
   const [selectedStatus, setSelectedStatus] = useState("all");
   // Site filter — starts on the globally selected site (if any) and
-  // can be changed here to any registered site.
+  // can be changed here to any registered site. Staff only.
   const [siteFilter, setSiteFilter] = useState<string>(
-    selectedSite?.name ?? "all",
+    showSites ? (selectedSite?.name ?? "all") : "all",
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedEmployee, setSelectedEmployee] = useState<Employee | null>(
@@ -138,6 +216,8 @@ export function Workforce() {
   const [availableSites, setAvailableSites] = useState<SiteOption[]>([]);
   const [showExportMenu, setShowExportMenu] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const [menuAnchor, setMenuAnchor] = useState<{
     employee: Employee;
@@ -150,23 +230,25 @@ export function Workforce() {
 
   useEffect(() => {
     fetchEmployees();
-    getSites()
-      .then((data: any[]) =>
-        setAvailableSites(
-          data.map((s) => ({ id: String(s.id), name: s.name })),
-        ),
-      )
-      .catch((err) => console.error("Failed to load sites:", err));
+    if (showSites) {
+      getSites()
+        .then((data: any[]) =>
+          setAvailableSites(
+            data.map((s) => ({ id: String(s.id), name: s.name })),
+          ),
+        )
+        .catch((err) => console.error("Failed to load sites:", err));
+    }
   }, []);
 
-  // Keep the dropdown in step with the global site selector
+  // Keep the dropdown in step with the global site selector (staff only)
   useEffect(() => {
-    setSiteFilter(selectedSite?.name ?? "all");
-  }, [selectedSite]);
+    if (showSites) setSiteFilter(selectedSite?.name ?? "all");
+  }, [selectedSite, showSites]);
 
   const fetchEmployees = async () => {
     try {
-      const response = await fetch(`${API_URL}/employees`);
+      const response = await apiFetch(`${API_URL}/employees`);
       if (!response.ok) throw new Error("Failed to fetch employees");
       const data = await response.json();
 
@@ -178,7 +260,9 @@ export function Workforce() {
 
   const filteredEmployees = employeeList.filter((employee) => {
     const matchesSite =
-      siteFilter === "all" || employee.siteLocation === siteFilter;
+      !showSites ||
+      siteFilter === "all" ||
+      employee.siteLocation === siteFilter;
     const matchesStatus =
       selectedStatus === "all" || employee.complianceStatus === selectedStatus;
     const matchesSearch =
@@ -205,12 +289,24 @@ export function Workforce() {
   /* Export register (PDF / Word)                                   */
   /* -------------------------------------------------------------- */
 
+  // Clients don't get a Site Location column in the register.
+  const registerHeaders = [
+    "Employee ID",
+    "Full Name",
+    "Job Title",
+    ...(showSites ? ["Site Location"] : []),
+    "Employment Type",
+    "Worker Type",
+    "Compliance Status",
+    "Status",
+  ];
+
   const registerRows = () =>
     filteredEmployees.map((e) => [
       e.employeeId ?? "",
       e.fullName ?? "",
       e.jobTitle ?? "",
-      e.siteLocation ?? "",
+      ...(showSites ? [e.siteLocation ?? ""] : []),
       e.employmentType ?? "",
       e.workerType ?? "",
       complianceLabel(e.complianceStatus),
@@ -229,7 +325,7 @@ export function Workforce() {
       })}`,
       `${filteredEmployees.length} employee${filteredEmployees.length === 1 ? "" : "s"}`,
     ];
-    if (siteFilter !== "all") parts.push(`Site: ${siteFilter}`);
+    if (showSites && siteFilter !== "all") parts.push(`Site: ${siteFilter}`);
     if (selectedStatus !== "all") parts.push(complianceLabel(selectedStatus));
     return parts.join("  |  ");
   };
@@ -333,7 +429,8 @@ export function Workforce() {
     address: "",
 
     jobTitle: "",
-    siteLocation: selectedSite?.name ?? "",
+    // Clients never choose a site — the server assigns their own.
+    siteLocation: showSites ? (selectedSite?.name ?? "") : "",
     reportingManager: "",
     employmentType: "",
     workerType: "Internal" as WorkerType,
@@ -359,25 +456,37 @@ export function Workforce() {
     setIdDocumentFile(null);
     setProfilePictureFile(null);
     setProfilePicturePreview(null);
+    setSaveError(null);
     setNewEmployee(emptyNewEmployee);
   };
 
   const handleSaveEmployee = async () => {
+    if (isSaving) return;
+    setIsSaving(true);
+    setSaveError(null);
+
     try {
-      const response = await fetch(`${API_URL}/employees`, {
+      // Clients must not send a site at all — the server takes it
+      // from their login.
+      const { siteLocation, ...withoutSite } = newEmployee;
+      const payload = showSites ? newEmployee : withoutSite;
+
+      const response = await apiFetch(`${API_URL}/employees`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(newEmployee),
+        body: JSON.stringify(payload),
       });
 
-      const responseText = await response.text();
       if (!response.ok) {
         throw new Error(
-          `Failed to save employee (${response.status}): ${responseText}`,
+          await readError(
+            response,
+            `Failed to save employee (${response.status})`,
+          ),
         );
       }
 
-      let savedEmployee = JSON.parse(responseText);
+      let savedEmployee = await response.json();
+      const uploadWarnings: string[] = [];
 
       // The employee number and DB id only exist once the record is
       // created, so both file uploads always happen second.
@@ -385,17 +494,18 @@ export function Workforce() {
         try {
           const formData = new FormData();
           formData.append("idDocument", idDocumentFile);
-          const uploadRes = await fetch(
+          const uploadRes = await apiFetch(
             `${API_URL}/employees/${savedEmployee.id}/id-document`,
             { method: "POST", body: formData },
           );
           if (uploadRes.ok) {
             savedEmployee = await uploadRes.json();
           } else {
-            console.error("Employee saved, but ID document upload failed");
+            uploadWarnings.push("the ID document");
           }
         } catch (uploadErr) {
           console.error("ID document upload error:", uploadErr);
+          uploadWarnings.push("the ID document");
         }
       }
 
@@ -403,17 +513,18 @@ export function Workforce() {
         try {
           const formData = new FormData();
           formData.append("profilePicture", profilePictureFile);
-          const uploadRes = await fetch(
+          const uploadRes = await apiFetch(
             `${API_URL}/employees/${savedEmployee.id}/profile-picture`,
             { method: "POST", body: formData },
           );
           if (uploadRes.ok) {
             savedEmployee = await uploadRes.json();
           } else {
-            console.error("Employee saved, but profile picture upload failed");
+            uploadWarnings.push("the profile picture");
           }
         } catch (uploadErr) {
           console.error("Profile picture upload error:", uploadErr);
+          uploadWarnings.push("the profile picture");
         }
       }
 
@@ -421,17 +532,26 @@ export function Workforce() {
 
       setEmployeeList((prev) => [...prev, formattedEmployee]);
       resetAddModal();
-    } catch (error) {
+
+      if (uploadWarnings.length > 0) {
+        alert(
+          `The employee was saved, but ${uploadWarnings.join(" and ")} could not be uploaded. You can add it from the employee's profile.`,
+        );
+      }
+    } catch (error: any) {
       console.error("Failed to save employee:", error);
+      setSaveError(error?.message || "Failed to save employee");
+    } finally {
+      setIsSaving(false);
     }
   };
 
   const handleDeactivate = async (employee: Employee) => {
     setIsActioning(true);
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${API_URL}/employees/${employee.id}/deactivate`,
-        { method: "PATCH", headers: { "Content-Type": "application/json" } },
+        { method: "PATCH" },
       );
       if (!response.ok) throw new Error("Failed");
 
@@ -451,9 +571,9 @@ export function Workforce() {
   const handleActivate = async (employee: Employee) => {
     setIsActioning(true);
     try {
-      const response = await fetch(
+      const response = await apiFetch(
         `${API_URL}/employees/${employee.id}/activate`,
-        { method: "PATCH", headers: { "Content-Type": "application/json" } },
+        { method: "PATCH" },
       );
       if (!response.ok) throw new Error("Failed");
 
@@ -473,7 +593,7 @@ export function Workforce() {
   const handleDelete = async (employee: Employee) => {
     setIsActioning(true);
     try {
-      const response = await fetch(`${API_URL}/employees/${employee.id}`, {
+      const response = await apiFetch(`${API_URL}/employees/${employee.id}`, {
         method: "DELETE",
       });
       if (!response.ok) throw new Error("Failed");
@@ -543,6 +663,16 @@ export function Workforce() {
     border: `1px solid ${colors.border || "rgba(255,255,255,0.1)"}`,
   };
   const labelClass = "block text-sm font-medium mb-2";
+
+  // Table columns (Site Location is staff-only)
+  const tableHeaders = [
+    "Employee ID",
+    "Full Name",
+    "Job Title",
+    ...(showSites ? ["Site Location"] : []),
+    "Overall Compliance Status",
+    "Actions",
+  ];
 
   // Per-action copy and colours for the confirmation modal
   const confirmConfig: Record<
@@ -627,23 +757,25 @@ export function Workforce() {
           {/* Filters */}
           <div className="flex items-center gap-3 mb-6">
             <Filter className="size-5" style={{ color: colors.subText }} />
-            <select
-              value={siteFilter}
-              onChange={(e) => setSiteFilter(e.target.value)}
-              className="px-4 py-2.5 rounded-lg text-sm appearance-none cursor-pointer"
-              style={{
-                backgroundColor: colors.surface,
-                color: colors.primaryText,
-                border: "none",
-              }}
-            >
-              <option value="all">All Sites</option>
-              {availableSites.map((site) => (
-                <option key={site.id} value={site.name}>
-                  {site.name}
-                </option>
-              ))}
-            </select>
+            {showSites && (
+              <select
+                value={siteFilter}
+                onChange={(e) => setSiteFilter(e.target.value)}
+                className="px-4 py-2.5 rounded-lg text-sm appearance-none cursor-pointer"
+                style={{
+                  backgroundColor: colors.surface,
+                  color: colors.primaryText,
+                  border: "none",
+                }}
+              >
+                <option value="all">All Sites</option>
+                {availableSites.map((site) => (
+                  <option key={site.id} value={site.name}>
+                    {site.name}
+                  </option>
+                ))}
+              </select>
+            )}
             <select
               value={selectedStatus}
               onChange={(e) => setSelectedStatus(e.target.value)}
@@ -825,42 +957,15 @@ export function Workforce() {
                           : "rgba(0, 0, 0, 0.02)",
                     }}
                   >
-                    <th
-                      className="px-6 py-4 text-left text-sm font-medium"
-                      style={{ color: colors.subText }}
-                    >
-                      Employee ID
-                    </th>
-                    <th
-                      className="px-6 py-4 text-left text-sm font-medium"
-                      style={{ color: colors.subText }}
-                    >
-                      Full Name
-                    </th>
-                    <th
-                      className="px-6 py-4 text-left text-sm font-medium"
-                      style={{ color: colors.subText }}
-                    >
-                      Job Title
-                    </th>
-                    <th
-                      className="px-6 py-4 text-left text-sm font-medium"
-                      style={{ color: colors.subText }}
-                    >
-                      Site Location
-                    </th>
-                    <th
-                      className="px-6 py-4 text-left text-sm font-medium"
-                      style={{ color: colors.subText }}
-                    >
-                      Overall Compliance Status
-                    </th>
-                    <th
-                      className="px-6 py-4 text-left text-sm font-medium"
-                      style={{ color: colors.subText }}
-                    >
-                      Actions
-                    </th>
+                    {tableHeaders.map((header) => (
+                      <th
+                        key={header}
+                        className="px-6 py-4 text-left text-sm font-medium"
+                        style={{ color: colors.subText }}
+                      >
+                        {header}
+                      </th>
+                    ))}
                   </tr>
                 </thead>
                 <tbody>
@@ -938,12 +1043,14 @@ export function Workforce() {
                         >
                           {employee.jobTitle}
                         </td>
-                        <td
-                          className="px-6 py-4 text-sm"
-                          style={{ color: colors.subText }}
-                        >
-                          {employee.siteLocation}
-                        </td>
+                        {showSites && (
+                          <td
+                            className="px-6 py-4 text-sm"
+                            style={{ color: colors.subText }}
+                          >
+                            {employee.siteLocation}
+                          </td>
+                        )}
                         <td className="px-6 py-4">
                           <ComplianceBadge status={employee.complianceStatus} />
                         </td>
@@ -972,7 +1079,7 @@ export function Workforce() {
                   ) : (
                     <tr>
                       <td
-                        colSpan={6}
+                        colSpan={tableHeaders.length}
                         className="px-6 py-12 text-center text-sm"
                         style={{ color: colors.subText }}
                       >
@@ -1374,24 +1481,26 @@ export function Workforce() {
                       className={inputClass}
                       style={inputStyle}
                     />
-                    <select
-                      value={newEmployee.siteLocation}
-                      onChange={(e) =>
-                        setNewEmployee({
-                          ...newEmployee,
-                          siteLocation: e.target.value,
-                        })
-                      }
-                      className={inputClass}
-                      style={inputStyle}
-                    >
-                      <option value="">Select Site</option>
-                      {availableSites.map((s) => (
-                        <option key={s.id} value={s.name}>
-                          {s.name}
-                        </option>
-                      ))}
-                    </select>
+                    {showSites && (
+                      <select
+                        value={newEmployee.siteLocation}
+                        onChange={(e) =>
+                          setNewEmployee({
+                            ...newEmployee,
+                            siteLocation: e.target.value,
+                          })
+                        }
+                        className={inputClass}
+                        style={inputStyle}
+                      >
+                        <option value="">Select Site</option>
+                        {availableSites.map((s) => (
+                          <option key={s.id} value={s.name}>
+                            {s.name}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                     <input
                       type="text"
                       placeholder="Reporting Manager"
@@ -1640,6 +1749,15 @@ export function Workforce() {
                 </div>
               )}
 
+              {saveError && (
+                <div
+                  className="px-4 py-3 rounded-lg text-sm"
+                  style={{ backgroundColor: "#FEE2E2", color: "#B91C1C" }}
+                >
+                  {saveError}
+                </div>
+              )}
+
               <div className="flex justify-between pt-6 border-t mt-6">
                 <button
                   onClick={() =>
@@ -1676,9 +1794,10 @@ export function Workforce() {
                   ) : (
                     <button
                       onClick={handleSaveEmployee}
-                      className="px-5 py-2 rounded-lg text-white bg-green-600"
+                      disabled={isSaving}
+                      className="px-5 py-2 rounded-lg text-white bg-green-600 disabled:opacity-60"
                     >
-                      Save Employee
+                      {isSaving ? "Saving…" : "Save Employee"}
                     </button>
                   )}
                 </div>

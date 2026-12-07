@@ -1,5 +1,8 @@
 import pool from "../config/db";
 
+const httpError = (status: number, message: string) =>
+  Object.assign(new Error(message), { status });
+
 /**
  * Derived status. "Expiring" = 30 days or fewer remaining.
  * No expiry date = always valid.
@@ -74,6 +77,103 @@ export const createFolder = async (
   return result.rows[0];
 };
 
+export interface FolderChanges {
+  name?: string;
+  /** undefined = leave where it is, null = move to top level */
+  parentId?: number | null;
+}
+
+/**
+ * Rename and/or move a folder.
+ *
+ * Moving is refused when it would:
+ *  - put a folder inside itself or one of its own subfolders (a loop)
+ *  - cross sites (a folder and all its subfolders belong to one site)
+ *
+ * Duplicate sibling names are caught by the unique index
+ * (uniq_document_folder_name_site) and surface as error code 23505.
+ *
+ * Returns null if the folder does not exist.
+ */
+export const updateFolder = async (id: number, changes: FolderChanges) => {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const current = await client.query(
+      `SELECT id, name, parent_id, site_id
+         FROM document_folders
+        WHERE id = $1
+        FOR UPDATE`,
+      [id],
+    );
+    const folder = current.rows[0];
+    if (!folder) {
+      await client.query("ROLLBACK");
+      return null;
+    }
+
+    let parentId: number | null = folder.parent_id;
+
+    if (changes.parentId !== undefined) {
+      if (changes.parentId !== null) {
+        if (changes.parentId === id) {
+          throw httpError(400, "A folder can't be moved into itself");
+        }
+
+        const parentRes = await client.query(
+          `SELECT id, site_id FROM document_folders WHERE id = $1`,
+          [changes.parentId],
+        );
+        const parent = parentRes.rows[0];
+        if (!parent) throw httpError(404, "Destination folder not found");
+
+        // Is the destination inside the folder being moved?
+        const loop = await client.query(
+          `
+          WITH RECURSIVE sub AS (
+            SELECT id FROM document_folders WHERE id = $1
+            UNION ALL
+            SELECT f.id FROM document_folders f JOIN sub ON f.parent_id = sub.id
+          )
+          SELECT 1 FROM sub WHERE id = $2
+          `,
+          [id, changes.parentId],
+        );
+        if (loop.rows.length > 0) {
+          throw httpError(
+            400,
+            "A folder can't be moved into one of its own subfolders",
+          );
+        }
+
+        if ((parent.site_id ?? null) !== (folder.site_id ?? null)) {
+          throw httpError(400, "Folders can only be moved within the same site");
+        }
+      }
+      parentId = changes.parentId;
+    }
+
+    const name = changes.name ?? folder.name;
+
+    const updated = await client.query(
+      `UPDATE document_folders
+          SET name = $2, parent_id = $3
+        WHERE id = $1
+        RETURNING id, name, parent_id, site_id`,
+      [id, name, parentId],
+    );
+
+    await client.query("COMMIT");
+    return updated.rows[0];
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+};
+
 /**
  * Every folder under (and including) rootId, with its path relative to
  * the root folder, plus every non-archived document's CURRENT file in it.
@@ -130,6 +230,55 @@ export const getEmployeeName = async (
     [employeeId],
   );
   return result.rows[0]?.full_name ?? null;
+};
+
+export interface DocumentDetailChanges {
+  name?: string;
+  /** undefined = leave alone, null = clear the expiry date */
+  expiryDate?: string | null;
+  /** last_updated_date is required in the DB, so it can be changed but not cleared */
+  lastUpdatedDate?: string;
+}
+
+/**
+ * Edits a document's details (name, expiry date, last updated date)
+ * without uploading a new file. Version history is left untouched.
+ * Returns null if the document does not exist or is archived.
+ */
+export const updateDocumentDetails = async (
+  id: number,
+  changes: DocumentDetailChanges,
+) => {
+  const sets: string[] = [];
+  const values: any[] = [id];
+
+  if (changes.name !== undefined) {
+    values.push(changes.name);
+    sets.push(`name = $${values.length}`);
+  }
+  if (changes.expiryDate !== undefined) {
+    values.push(changes.expiryDate);
+    sets.push(`expiry_date = $${values.length}`);
+  }
+  if (changes.lastUpdatedDate !== undefined) {
+    values.push(changes.lastUpdatedDate);
+    sets.push(`last_updated_date = $${values.length}`);
+  }
+
+  if (sets.length === 0) return getDocumentById(id);
+
+  sets.push(`updated_at = CURRENT_TIMESTAMP`);
+
+  const result = await pool.query(
+    `UPDATE documents
+        SET ${sets.join(", ")}
+      WHERE id = $1 AND is_archived = FALSE
+      RETURNING id`,
+    values,
+  );
+  if (!result.rows[0]) return null;
+
+  return getDocumentById(id);
 };
 
 interface NewDocumentInput {

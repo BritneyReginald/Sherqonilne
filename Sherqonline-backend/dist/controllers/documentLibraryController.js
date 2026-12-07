@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.restoreDocumentController = exports.listArchivedDocuments = exports.archiveDocumentController = exports.getDocumentUrl = exports.listVersions = exports.uploadNewVersionController = exports.uploadDocumentController = exports.listDocuments = exports.downloadFolderZip = exports.addFolder = exports.listFolders = void 0;
+exports.restoreDocumentController = exports.listArchivedDocuments = exports.archiveDocumentController = exports.getDocumentUrl = exports.listVersions = exports.uploadNewVersionController = exports.uploadDocumentController = exports.editDocument = exports.listDocuments = exports.downloadFolderZip = exports.editFolder = exports.addFolder = exports.listFolders = void 0;
 const archiver_1 = require("archiver");
 const documentLibrary_1 = require("../models/documentLibrary");
 const documentBlob_1 = require("../config/documentBlob");
@@ -10,8 +10,11 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 function optionalDate(value) {
     if (typeof value !== "string" || value.trim() === "")
         return null;
-    if (!DATE_RE.test(value))
-        throw new Error("Dates must be in YYYY-MM-DD format");
+    if (!DATE_RE.test(value) || Number.isNaN(Date.parse(value))) {
+        throw Object.assign(new Error("Dates must be in YYYY-MM-DD format"), {
+            status: 400,
+        });
+    }
     return value;
 }
 function sanitizeZipSegment(name) {
@@ -86,6 +89,62 @@ const addFolder = async (req, res) => {
     }
 };
 exports.addFolder = addFolder;
+/**
+ * PATCH /folders/:id   body: { name?, parentId? }
+ * Renames a folder and/or moves it under another folder (parentId null =
+ * top level). The route already checks the folder and the destination are
+ * in the caller's scope; the model checks for loops and cross-site moves.
+ */
+const editFolder = async (req, res) => {
+    try {
+        const id = Number(req.params.id);
+        const changes = {};
+        if (req.body.name !== undefined) {
+            const name = String(req.body.name).trim();
+            if (!name) {
+                return res.status(400).json({ message: "Folder name is required" });
+            }
+            if (/[\\/]/.test(name)) {
+                return res
+                    .status(400)
+                    .json({ message: "Folder name cannot contain / or \\" });
+            }
+            changes.name = name;
+        }
+        if (req.body.parentId !== undefined) {
+            if (req.body.parentId === null || req.body.parentId === "") {
+                changes.parentId = null;
+            }
+            else {
+                const parentId = Number(req.body.parentId);
+                if (!Number.isInteger(parentId) || parentId <= 0) {
+                    return res.status(400).json({ message: "Invalid destination folder" });
+                }
+                changes.parentId = parentId;
+            }
+        }
+        if (changes.name === undefined && changes.parentId === undefined) {
+            return res.status(400).json({ message: "Nothing to update" });
+        }
+        const folder = await (0, documentLibrary_1.updateFolder)(id, changes);
+        if (!folder)
+            return res.status(404).json({ message: "Folder not found" });
+        res.json(folder);
+    }
+    catch (error) {
+        if (error.code === "23505") {
+            return res
+                .status(409)
+                .json({ message: "A folder with that name already exists there" });
+        }
+        if (!error.status)
+            console.error("Failed to update folder:", error);
+        res
+            .status(error.status ?? 500)
+            .json({ message: error.message || "Failed to update folder" });
+    }
+};
+exports.editFolder = editFolder;
 /** Streams the folder (and all subfolders) as a ZIP. */
 const downloadFolderZip = async (req, res) => {
     try {
@@ -160,6 +219,46 @@ const listDocuments = async (req, res) => {
     }
 };
 exports.listDocuments = listDocuments;
+/**
+ * PATCH /documents/:id   body: { name?, expiryDate?, lastUpdatedDate? }
+ * Edits details only; no new file and no new version is created.
+ * expiryDate: "" or null clears it. lastUpdatedDate cannot be cleared.
+ */
+const editDocument = async (req, res) => {
+    try {
+        const id = Number(req.params.id);
+        const changes = {};
+        if (req.body.name !== undefined) {
+            const name = String(req.body.name).trim();
+            if (!name) {
+                return res.status(400).json({ message: "Document name is required" });
+            }
+            changes.name = name;
+        }
+        if (req.body.expiryDate !== undefined) {
+            changes.expiryDate = optionalDate(req.body.expiryDate);
+        }
+        // null/empty means "no change" because the column is required
+        const lastUpdated = optionalDate(req.body.lastUpdatedDate);
+        if (lastUpdated)
+            changes.lastUpdatedDate = lastUpdated;
+        if (Object.keys(changes).length === 0) {
+            return res.status(400).json({ message: "Nothing to update" });
+        }
+        const doc = await (0, documentLibrary_1.updateDocumentDetails)(id, changes);
+        if (!doc)
+            return res.status(404).json({ message: "Document not found" });
+        res.json(doc);
+    }
+    catch (error) {
+        if (!error.status)
+            console.error("Failed to update document:", error);
+        res
+            .status(error.status ?? 500)
+            .json({ message: error.message || "Failed to update document" });
+    }
+};
+exports.editDocument = editDocument;
 const uploadDocumentController = async (req, res) => {
     let uploadedBlobName = null;
     try {

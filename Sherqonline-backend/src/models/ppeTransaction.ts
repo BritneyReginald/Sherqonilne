@@ -1,5 +1,9 @@
 import pool from "../config/db";
-import { getCatalogueItemById, decrementStockWithClient } from "./ppeCatalogue";
+import {
+  getCatalogueItemById,
+  decrementStockWithClient,
+  incrementStockWithClient,
+} from "./ppeCatalogue";
 import { SIZE_TYPES, SizeType } from "../config/ppeSizes";
 
 export const PPE_RETENTION_DAYS = 30;
@@ -140,6 +144,127 @@ export async function createPPETransactions(data: IssuePPEInput) {
     );
 
     return result.rows;
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
+}
+
+export interface EditPPEInput {
+  itemId: number;
+  condition: "new" | "re-issued-good";
+  size?: string | null;
+  /** YYYY-MM-DD */
+  issueDate: string;
+}
+
+/**
+ * Corrects an issued PPE record (wrong item, size, condition or date).
+ *
+ * In one transaction:
+ *  - if the item or size changed, the OLD item/size goes back into stock
+ *    and the NEW one is taken out (fails with 400 if the new size is out
+ *    of stock, and nothing is changed)
+ *  - the item name/category/size are re-snapshotted on the record
+ *  - replacement_due is recalculated as issue date + the new item's cycle
+ *
+ * The employee, site and signature are left as they were.
+ * Returns null if the record doesn't exist (or is in the recycle bin).
+ */
+export async function updatePPETransaction(id: number, data: EditPPEInput) {
+  const client = await pool.connect();
+
+  try {
+    await client.query("BEGIN");
+
+    const existingRes = await client.query(
+      `SELECT id, ppe_item_id, ppe_size
+         FROM ppe_transactions
+        WHERE id = $1 AND deleted_at IS NULL
+        FOR UPDATE`,
+      [id],
+    );
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      await client.query("ROLLBACK");
+      return null;
+    }
+
+    const newItem = await getCatalogueItemById(data.itemId);
+    if (!newItem) {
+      throw httpError(404, `PPE catalogue item ${data.itemId} not found`);
+    }
+
+    // The original item may have been deleted from the catalogue since.
+    const oldItem = existing.ppe_item_id
+      ? await getCatalogueItemById(existing.ppe_item_id)
+      : null;
+
+    // Stock must not jump between stock owners (RSS vs a client's own stock).
+    if (oldItem && (oldItem.site_id ?? null) !== (newItem.site_id ?? null)) {
+      throw httpError(
+        400,
+        "That PPE item belongs to a different stock list. Choose an item from the same one.",
+      );
+    }
+
+    // Sized items need a valid size; unsized items never store one.
+    const sizeType = newItem.size_type as SizeType;
+    let size: string | null = null;
+    if (sizeType !== "none") {
+      if (!data.size || !SIZE_TYPES[sizeType].includes(data.size)) {
+        throw httpError(400, `Select a valid size for ${newItem.item_name}.`);
+      }
+      size = data.size;
+    }
+
+    const stockChanged =
+      existing.ppe_item_id !== newItem.id ||
+      (existing.ppe_size ?? null) !== size;
+
+    if (stockChanged) {
+      if (oldItem) {
+        await incrementStockWithClient(
+          client,
+          oldItem.id,
+          1,
+          existing.ppe_size ?? null,
+        );
+      }
+      await decrementStockWithClient(client, newItem.id, 1, size);
+    }
+
+    // UTC maths so the date never shifts with the server's timezone.
+    const due = new Date(`${data.issueDate}T00:00:00Z`);
+    due.setUTCDate(due.getUTCDate() + (newItem.replacement_days || 180));
+
+    const updated = await client.query(
+      `UPDATE ppe_transactions
+          SET ppe_item_id = $2,
+              ppe_item_name = $3,
+              ppe_category = $4,
+              ppe_size = $5,
+              condition = $6,
+              issue_date = $7,
+              replacement_due = $8
+        WHERE id = $1
+        RETURNING *`,
+      [
+        id,
+        newItem.id,
+        newItem.item_name,
+        newItem.category,
+        size,
+        data.condition,
+        data.issueDate,
+        due.toISOString().slice(0, 10),
+      ],
+    );
+
+    await client.query("COMMIT");
+    return updated.rows[0];
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;

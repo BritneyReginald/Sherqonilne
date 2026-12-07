@@ -56,12 +56,25 @@ function toEmployeeOption(row: any) {
 
 export const addEmployee = async (req: Request, res: Response) => {
   try {
-    const saved = await createEmployee(req.body);
+    const body = { ...req.body };
+
+    const siteIds = siteIdsFor(req); // undefined for staff
+    if (siteIds) {
+      if (siteIds.length === 0) {
+        return res
+          .status(403)
+          .json({ message: "No site is linked to this account" });
+      }
+      body.siteId = siteIds[0]; // a client has exactly one site
+      delete body.siteLocation; // ignore anything sent from the browser
+    }
+
+    const saved = await createEmployee(body);
     res.status(201).json(withFileUrls(saved));
   } catch (error: any) {
     console.error("Failed to create employee:", error);
     res
-      .status(500)
+      .status(error.status || 500)
       .json({ message: error.message || "Failed to create employee" });
   }
 };

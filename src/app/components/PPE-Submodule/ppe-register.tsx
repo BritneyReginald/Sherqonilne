@@ -19,6 +19,7 @@ import { PPECatalogue } from "./ppe-catalogue";
 import { AlertBanner } from "../alert-banner";
 import { useAlerts } from "../../contexts/alert-context";
 import { useAuth } from "../../contexts/auth-context";
+import { SearchInput } from "../search-input";
 
 interface PPETransaction {
   id: number;
@@ -83,6 +84,7 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
   const [selectedCategory, setSelectedCategory] = useState("All PPE Types");
   const [selectedEmployeeFilter, setSelectedEmployeeFilter] =
     useState("All Employees");
+  const [search, setSearch] = useState("");
 
   // Delete (moves to Recycle Bin)
   const [deleteTarget, setDeleteTarget] = useState<PPETransaction | null>(null);
@@ -337,8 +339,23 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
       selectedEmployeeFilter === "All Employees" ||
       transaction.employeeName === selectedEmployeeFilter;
 
+    const q = search.trim().toLowerCase();
+    const matchesSearch =
+      !q ||
+      [
+        transaction.employeeName,
+        transaction.jobTitle,
+        transaction.ppeItemName,
+        transaction.ppeBrand,
+        transaction.ppeCategory,
+      ].some((v) => (v ?? "").toLowerCase().includes(q));
+
     return (
-      matchesEmployeeId && matchesSite && matchesCategory && matchesEmployee
+      matchesEmployeeId &&
+      matchesSite &&
+      matchesCategory &&
+      matchesEmployee &&
+      matchesSearch
     );
   });
 
@@ -547,6 +564,12 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
                     </option>
                   ))}
                 </select>
+
+                <SearchInput
+                  value={search}
+                  onChange={setSearch}
+                  placeholder="Search employee, PPE item or brand…"
+                />
               </div>
 
               <div className="grid grid-cols-5 gap-4">

@@ -1,6 +1,6 @@
 // models/ppeCatalogue.ts
 import pool from "../config/db";
-import { SIZE_TYPES, SizeType } from "../config/ppeSizes"; // adjust path to where you put ppeSizes.ts
+import { SIZE_TYPES, SizeType } from "../config/ppeSizes";
 import { PPE_TYPES } from "../config/ppeTypes";
 
 export interface CatalogueItemInput {
@@ -186,7 +186,8 @@ async function applyStockWithClient(
 }
 
 // Stock in by dropdown choice. `itemName` must be one of PPE_TYPES. The catalogue row
-// is created on first use (category + sizing come from PPE_TYPES, never from the client).
+// is created on first use (category, sizing and replacement cycle come from
+// PPE_TYPES, never from the client).
 export async function stockByName(
   itemName: string,
   mode: "add" | "set",
@@ -204,11 +205,11 @@ export async function stockByName(
     const up = await client.query(
       `INSERT INTO ppe_catalogue_items
          (item_name, category, size_type, replacement_days, stock_level, min_stock_level, site_id)
-       VALUES ($1,$2,$3,180,0,0,$4)
+       VALUES ($1,$2,$3,$4,0,0,$5)
        ON CONFLICT ((COALESCE(site_id, 0)), item_name)
        DO UPDATE SET item_name = EXCLUDED.item_name
        RETURNING id`,
-      [type.name, type.category, type.sizeType, siteId],
+      [type.name, type.category, type.sizeType, type.replacementDays, siteId],
     );
     itemId = up.rows[0].id;
     await applyStockWithClient(client, itemId, mode, entries);
@@ -250,4 +251,30 @@ export async function decrementStockWithClient(
   );
   if (!res.rows[0]) throw httpError(400, "Not enough stock.");
   return res.rows[0];
+}
+
+// The opposite of decrementStockWithClient. Used when an issued record is
+// edited and the old item/size goes back on the shelf.
+export async function incrementStockWithClient(
+  client: any,
+  itemId: number,
+  quantity = 1,
+  size?: string | null,
+) {
+  if (size) {
+    await client.query(
+      `INSERT INTO ppe_item_sizes (item_id, size, quantity)
+       VALUES ($1,$2,$3)
+       ON CONFLICT (item_id, size) DO UPDATE
+       SET quantity = ppe_item_sizes.quantity + EXCLUDED.quantity`,
+      [itemId, size, quantity],
+    );
+    return;
+  }
+  await client.query(
+    `UPDATE ppe_catalogue_items
+     SET stock_level = stock_level + $2, updated_at = CURRENT_TIMESTAMP
+     WHERE id = $1`,
+    [itemId, quantity],
+  );
 }

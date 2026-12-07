@@ -89,6 +89,17 @@ export const createFolder = (
     }),
   });
 
+// Rename a folder and/or move it under another folder (parentId null = top level).
+export const updateFolder = (
+  folderId: number,
+  data: { name?: string; parentId?: number | null },
+) =>
+  request<ApiFolder>(`${BASE}/folders/${folderId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+
 export const fetchDocuments = (folderId: number) =>
   request<ApiDocument[]>(`${BASE}/folders/${folderId}/documents`);
 
@@ -99,6 +110,21 @@ export const uploadNewVersion = (documentId: number, formData: FormData) =>
   request<ApiDocument>(`${BASE}/documents/${documentId}/versions`, {
     method: "POST",
     body: formData,
+  });
+
+// Edit name / expiry date / last updated date without uploading a new file.
+export const updateDocument = (
+  documentId: number,
+  data: {
+    name?: string;
+    expiryDate?: string | null;
+    lastUpdatedDate?: string | null;
+  },
+) =>
+  request<ApiDocument>(`${BASE}/documents/${documentId}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
   });
 
 export const fetchVersions = (documentId: number) =>

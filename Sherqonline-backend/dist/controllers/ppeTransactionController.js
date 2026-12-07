@@ -1,8 +1,9 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.restorePPETransactionController = exports.listArchivedPPETransactions = exports.deletePPETransactionController = exports.getPPETransaction = exports.getAllPPETransactions = exports.issuePPE = void 0;
+exports.restorePPETransactionController = exports.listArchivedPPETransactions = exports.deletePPETransactionController = exports.getPPETransaction = exports.getAllPPETransactions = exports.editPPETransactionController = exports.issuePPE = void 0;
 const ppeTransaction_1 = require("../models/ppeTransaction");
 const siteScope_1 = require("../middleware/siteScope");
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const issuePPE = async (req, res) => {
     try {
         const { employeeId, employeeName, jobTitle, siteLocation, items, signatureData, } = req.body;
@@ -55,6 +56,47 @@ const issuePPE = async (req, res) => {
     }
 };
 exports.issuePPE = issuePPE;
+// PATCH /ppe/transactions/:id   (RSS staff only)
+// body: { itemId, condition, size?, issueDate }
+// Site access is checked by router.param("id", ...) in the router.
+const editPPETransactionController = async (req, res) => {
+    try {
+        const itemId = Number(req.body.itemId);
+        const condition = req.body.condition;
+        const issueDate = req.body.issueDate;
+        if (!Number.isInteger(itemId) || itemId <= 0) {
+            res.status(400).json({ error: "Select a PPE item" });
+            return;
+        }
+        if (condition !== "new" && condition !== "re-issued-good") {
+            res.status(400).json({ error: "Invalid condition" });
+            return;
+        }
+        if (typeof issueDate !== "string" ||
+            !DATE_RE.test(issueDate) ||
+            Number.isNaN(Date.parse(issueDate))) {
+            res.status(400).json({ error: "Issue date must be YYYY-MM-DD" });
+            return;
+        }
+        const updated = await (0, ppeTransaction_1.updatePPETransaction)(Number(req.params.id), {
+            itemId,
+            condition,
+            size: req.body.size || null,
+            issueDate,
+        });
+        if (!updated) {
+            res.status(404).json({ error: "PPE record not found" });
+            return;
+        }
+        res.json(updated);
+    }
+    catch (err) {
+        if (!err.status)
+            console.error(err);
+        res.status(err.status || 500).json({ error: err.message });
+    }
+};
+exports.editPPETransactionController = editPPETransactionController;
 const getAllPPETransactions = async (req, res) => {
     try {
         const transactions = await (0, ppeTransaction_1.getPPETransactions)({

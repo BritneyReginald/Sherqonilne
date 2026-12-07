@@ -71,6 +71,72 @@ function authHeaders(): Record<string, string> {
   }
 }
 
+// Declared at module level (not inside the component) so the search filter
+// below can safely call it on every render.
+const getExamTypeBadge = (type: string) => {
+  switch (type) {
+    case "pre-placement":
+      return {
+        label: "Pre-Placement",
+        color: "var(--brand-blue)",
+        bgColor: "var(--brand-blue)15",
+      };
+    case "periodic":
+      return {
+        label: "Periodic (Annual)",
+        color: "var(--grey-700)",
+        bgColor: "var(--grey-100)",
+      };
+    case "exit":
+      return {
+        label: "Exit",
+        color: "var(--grey-600)",
+        bgColor: "var(--grey-100)",
+      };
+    case "return-to-work":
+      return {
+        label: "Return to Work",
+        color: "var(--compliance-warning)",
+        bgColor: "var(--compliance-warning)15",
+      };
+    default:
+      return {
+        label: type,
+        color: "var(--grey-700)",
+        bgColor: "var(--grey-100)",
+      };
+  }
+};
+
+const getFitnessStatusBadge = (status: string) => {
+  switch (status) {
+    case "fit":
+      return {
+        label: "✅ Fit for Duty",
+        color: "var(--compliance-success)",
+        bgColor: "var(--compliance-success)15",
+      };
+    case "fit-with-restrictions":
+      return {
+        label: "⚠️ Fit with Restrictions",
+        color: "var(--compliance-warning)",
+        bgColor: "var(--compliance-warning)15",
+      };
+    case "unfit":
+      return {
+        label: "❌ Unfit for Duty",
+        color: "var(--compliance-danger)",
+        bgColor: "var(--compliance-danger)15",
+      };
+    default:
+      return {
+        label: status,
+        color: "var(--grey-700)",
+        bgColor: "var(--grey-100)",
+      };
+  }
+};
+
 export function MedicalSurveillanceEnhanced({
   employeeId,
 }: {
@@ -243,70 +309,6 @@ export function MedicalSurveillanceEnhanced({
       matchesSearch
     );
   });
-
-  const getExamTypeBadge = (type: string) => {
-    switch (type) {
-      case "pre-placement":
-        return {
-          label: "Pre-Placement",
-          color: "var(--brand-blue)",
-          bgColor: "var(--brand-blue)15",
-        };
-      case "periodic":
-        return {
-          label: "Periodic (Annual)",
-          color: "var(--grey-700)",
-          bgColor: "var(--grey-100)",
-        };
-      case "exit":
-        return {
-          label: "Exit",
-          color: "var(--grey-600)",
-          bgColor: "var(--grey-100)",
-        };
-      case "return-to-work":
-        return {
-          label: "Return to Work",
-          color: "var(--compliance-warning)",
-          bgColor: "var(--compliance-warning)15",
-        };
-      default:
-        return {
-          label: type,
-          color: "var(--grey-700)",
-          bgColor: "var(--grey-100)",
-        };
-    }
-  };
-
-  const getFitnessStatusBadge = (status: string) => {
-    switch (status) {
-      case "fit":
-        return {
-          label: "✅ Fit for Duty",
-          color: "var(--compliance-success)",
-          bgColor: "var(--compliance-success)15",
-        };
-      case "fit-with-restrictions":
-        return {
-          label: "⚠️ Fit with Restrictions",
-          color: "var(--compliance-warning)",
-          bgColor: "var(--compliance-warning)15",
-        };
-      case "unfit":
-        return {
-          label: "❌ Unfit for Duty",
-          color: "var(--compliance-danger)",
-          bgColor: "var(--compliance-danger)15",
-        };
-      default:
-        return {
-          label: status,
-          color: "var(--grey-700)",
-          bgColor: "var(--grey-100)",
-        };
-    }
-  };
 
   const handleViewCertificate = (record: MedicalRecord) => {
     setSelectedRecord(record);
@@ -527,7 +529,7 @@ export function MedicalSurveillanceEnhanced({
                 </div>
 
                 <button
-                  onClick={openRecordModal}
+                  onClick={() => openRecordModal()}
                   className="px-5 py-2.5 rounded-lg font-medium text-white transition-opacity flex items-center gap-2 hover:opacity-90"
                   style={{ backgroundColor: "var(--brand-blue)" }}
                 >
@@ -601,7 +603,6 @@ export function MedicalSurveillanceEnhanced({
                   value={search}
                   onChange={setSearch}
                   placeholder="Search employee, number or practitioner…"
-                  background="white"
                 />
               </div>
             </div>

@@ -13,6 +13,7 @@ import {
   issuePPE,
   getAllPPETransactions,
   getPPETransaction,
+  editPPETransactionController,
   listArchivedPPETransactions,
   restorePPETransactionController,
   deletePPETransactionController,
@@ -69,6 +70,13 @@ transactions.get(
 );
 
 transactions.get("/:id", getPPETransaction);
+
+// Fix a mistake on an issued record (item, size, condition, issue date)
+transactions.patch(
+  "/:id",
+  authorize("rss_staff"),
+  editPPETransactionController,
+);
 
 transactions.post(
   "/:id/restore",

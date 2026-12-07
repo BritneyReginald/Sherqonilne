@@ -25,6 +25,7 @@ import { LegalAppointmentDetailModal } from "../components/legal-appointment-det
 import { getEmployees, EmployeeOption } from "../../api/employees";
 // import { getSites } from "../../api/siteAPI";
 import { useAuth } from "../contexts/auth-context";
+import { SearchInput } from "../components/search-input";
 
 interface LegalAppointmentsProps {
   employeeId?: string;
@@ -71,6 +72,7 @@ export function LegalAppointments({ employeeId }: LegalAppointmentsProps) {
 
   const [filterType, setFilterType] = useState("all");
   const [filterStatus, setFilterStatus] = useState("all");
+  const [search, setSearch] = useState("");
 
   const [viewingAppointment, setViewingAppointment] =
     useState<LegalAppointment | null>(null);
@@ -105,7 +107,19 @@ export function LegalAppointments({ employeeId }: LegalAppointmentsProps) {
         filterType === "all" || appt.appointmentType === filterType;
       const matchesStatus =
         filterStatus === "all" || appt.status === filterStatus;
-      return matchesType && matchesStatus;
+
+      const q = search.trim().toLowerCase();
+      const matchesSearch =
+        !q ||
+        [
+          appt.employeeName,
+          (appt as any).employeeNumber,
+          appt.appointmentType,
+          appt.legalSection,
+          appt.jobTitle,
+        ].some((v) => (v ?? "").toLowerCase().includes(q));
+
+      return matchesType && matchesStatus && matchesSearch;
     });
 
   const totalAppointments = filteredAppointments.length;
@@ -407,7 +421,7 @@ export function LegalAppointments({ employeeId }: LegalAppointmentsProps) {
               style={{ backgroundColor: colors.surface }}
             >
               <div className="flex flex-wrap items-center justify-between gap-4">
-                <div className="flex flex-wrap items-center gap-3">
+                <div className="flex flex-wrap items-center gap-3 flex-1">
                   <div className="flex items-center gap-2">
                     <Filter
                       className="size-4"
@@ -451,11 +465,21 @@ export function LegalAppointments({ employeeId }: LegalAppointmentsProps) {
                     <option value="Pending">Pending</option>
                   </select>
 
-                  {(filterType !== "all" || filterStatus !== "all") && (
+                  <SearchInput
+                    value={search}
+                    onChange={setSearch}
+                    placeholder="Search employee, number or appointment type…"
+                    background="rgba(15, 23, 42, 0.6)"
+                  />
+
+                  {(filterType !== "all" ||
+                    filterStatus !== "all" ||
+                    search) && (
                     <button
                       onClick={() => {
                         setFilterType("all");
                         setFilterStatus("all");
+                        setSearch("");
                       }}
                       className="flex items-center gap-2 px-3 py-2 rounded-lg text-sm"
                       style={{

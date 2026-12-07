@@ -4,6 +4,7 @@ import {
   createPPETransactions,
   getPPETransactions,
   getPPETransactionById,
+  updatePPETransaction,
   IssuePPEItem,
   softDeletePPETransaction,
   getArchivedPPETransactions,
@@ -11,6 +12,8 @@ import {
 } from "../models/ppeTransaction";
 
 import { siteIdsFor, isStaff } from "../middleware/siteScope";
+
+const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export const issuePPE = async (req: Request, res: Response): Promise<void> => {
   try {
@@ -73,6 +76,53 @@ export const issuePPE = async (req: Request, res: Response): Promise<void> => {
     res
       .status(err.status || 500)
       .json({ error: err.message, detail: err.detail, code: err.code });
+  }
+};
+
+// PATCH /ppe/transactions/:id   (RSS staff only)
+// body: { itemId, condition, size?, issueDate }
+// Site access is checked by router.param("id", ...) in the router.
+export const editPPETransactionController = async (
+  req: Request,
+  res: Response,
+): Promise<void> => {
+  try {
+    const itemId = Number(req.body.itemId);
+    const condition = req.body.condition;
+    const issueDate = req.body.issueDate;
+
+    if (!Number.isInteger(itemId) || itemId <= 0) {
+      res.status(400).json({ error: "Select a PPE item" });
+      return;
+    }
+    if (condition !== "new" && condition !== "re-issued-good") {
+      res.status(400).json({ error: "Invalid condition" });
+      return;
+    }
+    if (
+      typeof issueDate !== "string" ||
+      !DATE_RE.test(issueDate) ||
+      Number.isNaN(Date.parse(issueDate))
+    ) {
+      res.status(400).json({ error: "Issue date must be YYYY-MM-DD" });
+      return;
+    }
+
+    const updated = await updatePPETransaction(Number(req.params.id), {
+      itemId,
+      condition,
+      size: req.body.size || null,
+      issueDate,
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: "PPE record not found" });
+      return;
+    }
+    res.json(updated);
+  } catch (err: any) {
+    if (!err.status) console.error(err);
+    res.status(err.status || 500).json({ error: err.message });
   }
 };
 

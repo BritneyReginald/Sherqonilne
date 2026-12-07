@@ -5,9 +5,11 @@ import {
   getFolders,
   getFolderById,
   createFolder,
+  updateFolder,
   getFolderTreeForZip,
   getDocumentsByFolder,
   getDocumentById,
+  updateDocumentDetails,
   getEmployeeName,
   createDocument,
   addDocumentVersion,
@@ -16,6 +18,8 @@ import {
   archiveDocument,
   getArchivedDocuments,
   restoreDocument,
+  FolderChanges,
+  DocumentDetailChanges,
 } from "../models/documentLibrary";
 
 import {
@@ -31,8 +35,11 @@ const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 function optionalDate(value: unknown): string | null {
   if (typeof value !== "string" || value.trim() === "") return null;
-  if (!DATE_RE.test(value))
-    throw new Error("Dates must be in YYYY-MM-DD format");
+  if (!DATE_RE.test(value) || Number.isNaN(Date.parse(value))) {
+    throw Object.assign(new Error("Dates must be in YYYY-MM-DD format"), {
+      status: 400,
+    });
+  }
   return value;
 }
 
@@ -109,6 +116,63 @@ export const addFolder = async (req: Request, res: Response) => {
     res
       .status(error.status ?? 500)
       .json({ message: error.message || "Failed to create folder" });
+  }
+};
+
+/**
+ * PATCH /folders/:id   body: { name?, parentId? }
+ * Renames a folder and/or moves it under another folder (parentId null =
+ * top level). The route already checks the folder and the destination are
+ * in the caller's scope; the model checks for loops and cross-site moves.
+ */
+export const editFolder = async (req: Request, res: Response) => {
+  try {
+    const id = Number(req.params.id);
+    const changes: FolderChanges = {};
+
+    if (req.body.name !== undefined) {
+      const name = String(req.body.name).trim();
+      if (!name) {
+        return res.status(400).json({ message: "Folder name is required" });
+      }
+      if (/[\\/]/.test(name)) {
+        return res
+          .status(400)
+          .json({ message: "Folder name cannot contain / or \\" });
+      }
+      changes.name = name;
+    }
+
+    if (req.body.parentId !== undefined) {
+      if (req.body.parentId === null || req.body.parentId === "") {
+        changes.parentId = null;
+      } else {
+        const parentId = Number(req.body.parentId);
+        if (!Number.isInteger(parentId) || parentId <= 0) {
+          return res.status(400).json({ message: "Invalid destination folder" });
+        }
+        changes.parentId = parentId;
+      }
+    }
+
+    if (changes.name === undefined && changes.parentId === undefined) {
+      return res.status(400).json({ message: "Nothing to update" });
+    }
+
+    const folder = await updateFolder(id, changes);
+    if (!folder) return res.status(404).json({ message: "Folder not found" });
+
+    res.json(folder);
+  } catch (error: any) {
+    if (error.code === "23505") {
+      return res
+        .status(409)
+        .json({ message: "A folder with that name already exists there" });
+    }
+    if (!error.status) console.error("Failed to update folder:", error);
+    res
+      .status(error.status ?? 500)
+      .json({ message: error.message || "Failed to update folder" });
   }
 };
 
@@ -196,6 +260,48 @@ export const listDocuments = async (req: Request, res: Response) => {
   } catch (error: any) {
     console.error("Failed to fetch documents:", error);
     res.status(500).json({ message: "Failed to fetch documents" });
+  }
+};
+
+/**
+ * PATCH /documents/:id   body: { name?, expiryDate?, lastUpdatedDate? }
+ * Edits details only; no new file and no new version is created.
+ * expiryDate: "" or null clears it. lastUpdatedDate cannot be cleared.
+ */
+export const editDocument = async (req: Request, res: Response) => {
+  try {
+    const id = Number(req.params.id);
+    const changes: DocumentDetailChanges = {};
+
+    if (req.body.name !== undefined) {
+      const name = String(req.body.name).trim();
+      if (!name) {
+        return res.status(400).json({ message: "Document name is required" });
+      }
+      changes.name = name;
+    }
+
+    if (req.body.expiryDate !== undefined) {
+      changes.expiryDate = optionalDate(req.body.expiryDate);
+    }
+
+    // null/empty means "no change" because the column is required
+    const lastUpdated = optionalDate(req.body.lastUpdatedDate);
+    if (lastUpdated) changes.lastUpdatedDate = lastUpdated;
+
+    if (Object.keys(changes).length === 0) {
+      return res.status(400).json({ message: "Nothing to update" });
+    }
+
+    const doc = await updateDocumentDetails(id, changes);
+    if (!doc) return res.status(404).json({ message: "Document not found" });
+
+    res.json(doc);
+  } catch (error: any) {
+    if (!error.status) console.error("Failed to update document:", error);
+    res
+      .status(error.status ?? 500)
+      .json({ message: error.message || "Failed to update document" });
   }
 };
 
