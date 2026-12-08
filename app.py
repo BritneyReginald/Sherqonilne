@@ -194,6 +194,30 @@ class User(db.Model):
     password_hash = db.Column(db.String(255), nullable=False)
 
 # --- HELPER FUNCTIONS ---
+def report_has_findings(report):
+    """True when any checklist question on the report was answered NO (a finding / problem)."""
+    try:
+        data = json.loads(report.responses or '{}')
+    except Exception:
+        return False
+    if not isinstance(data, dict):
+        return False
+    for key, value in data.items():
+        if str(key).endswith('_comment'):
+            continue
+        if isinstance(value, str) and value.strip().lower() == 'no':
+            return True
+    return False
+
+
+# Lets the pages ask has_findings(report) to colour a row red
+app.jinja_env.globals['has_findings'] = report_has_findings
+
+
+def count_reports_with_findings():
+    return sum(1 for r in InspectionReport.query.filter(InspectionReport.deleted_at.is_(None)).all() if report_has_findings(r))
+
+
 def get_unit_and_category(qr_id):
     unit = Extinguisher.query.filter_by(qr_code_id=qr_id).first()
     category = 'Fire Extinguisher'
@@ -487,7 +511,7 @@ def admin_dashboard():
                 })
         except Exception:
             continue
-    return render_template('admin_dashboard.html', reports=all_reports, total=total_inspections, completed_count=completed, in_progress_count=in_progress, created_count=created, misplaced_alerts=misplaced_alerts)
+    return render_template('admin_dashboard.html', reports=all_reports, total=total_inspections, completed_count=completed, in_progress_count=in_progress, created_count=created, findings_count=count_reports_with_findings(), misplaced_alerts=misplaced_alerts)
 
 @app.route('/admin/register')
 def register():
@@ -757,7 +781,8 @@ def inspection_register():
         'total': InspectionReport.query.filter(InspectionReport.deleted_at.is_(None)).count(), 
         'completed': InspectionReport.query.filter_by(report_status='Completed', deleted_at=None).count(),
         'in_progress': InspectionReport.query.filter_by(report_status='In Progress', deleted_at=None).count(), 
-        'created': InspectionReport.query.filter_by(report_status='Created', deleted_at=None).count()
+        'created': InspectionReport.query.filter_by(report_status='Created', deleted_at=None).count(),
+        'findings': count_reports_with_findings()
     }
     return render_template('inspection_register.html', inspections=all_inspections, stats=stats)
 

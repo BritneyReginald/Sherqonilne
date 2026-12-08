@@ -33,6 +33,12 @@
         .status-badge { padding: 6px 12px; border-radius: 20px; font-size: 0.85rem; font-weight: 600; }
         .status-completed { background-color: #e8f5e9; color: #2e7d32; }
         .status-inprogress { background-color: #fff3e0; color: #ef6c00; }
+
+        /* Reports where a checklist question was answered NO */
+        tr.row-finding > td { background-color: #fdecea !important; }
+        tr.row-finding > td:first-child { box-shadow: inset 4px 0 0 #c62828; }
+        tr.row-finding .qr-id { color: #c62828 !important; }
+        @media print { tr.row-finding > td { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }
         .status-created { background-color: #ffebee; color: #c62828; border: 1px solid #ffcdd2; }
 
         .table-container { background: white; border-radius: 12px; padding: 20px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); }
@@ -102,7 +108,6 @@
                 <li class="nav-item"><a href="/admin/dashboard" class="nav-link active"><i class="fa-solid fa-gauge me-2"></i> Dashboard</a></li>
                 <li class="nav-item"><a href="/admin/register" class="nav-link"><i class="fa-solid fa-boxes-stacked me-2"></i> Asset Register</a></li>
                 <li class="nav-item"><a href="/admin/inspection_register" class="nav-link"><i class="fa-solid fa-clipboard-list me-2"></i> Inspection Register</a></li>
-                <li class="nav-item"><a href="/admin/alerts" class="nav-link"><i class="fa-solid fa-triangle-exclamation me-2"></i> Alerts</a></li>
                 <li class="nav-item"><a href="{{ url_for('recycle_bin') }}" class="nav-link"><i class="fa-solid fa-trash-can me-2"></i> Recycle Bin</a></li>
             </ul>
             {% if session.get('login_required') %}
@@ -119,7 +124,7 @@
                 <h2 class="fw-bold" style="color: #1a365d;">Management Overview</h2>
             </div>
 
-            <!-- 4 Metric Cards Forced Side-by-Side -->
+            <!-- Metric Cards Side-by-Side -->
             <div class="metrics-row">
                 <div class="metric-col">
                     <div class="stat-card">
@@ -129,14 +134,8 @@
                 </div>
                 <div class="metric-col">
                     <div class="stat-card border-start border-danger border-4">
-                        <div class="text-muted small">Created</div>
-                        <div class="h3 fw-bold text-danger m-0">{{ created_count }}</div>
-                    </div>
-                </div>
-                <div class="metric-col">
-                    <div class="stat-card border-start border-warning border-4">
-                        <div class="text-muted small">In Progress</div>
-                        <div class="h3 fw-bold text-warning m-0">{{ in_progress_count }}</div>
+                        <div class="text-muted small">Reports with Findings</div>
+                        <div class="h3 fw-bold text-danger m-0">{{ findings_count }}</div>
                     </div>
                 </div>
                 <div class="metric-col">
@@ -164,9 +163,9 @@
                         </thead>
                         <tbody>
                             {% for report in reports %}
-                            <tr>
+                            <tr class="{% if has_findings(report) %}row-finding{% endif %}">
                                 <td>{{ report.inspection_date }}</td>
-                                <td><span class="fw-bold" style="color: #1a365d;">{{ report.qr_code_id }}</span></td>
+                                <td><span class="fw-bold qr-id" style="color: #1a365d;">{{ report.qr_code_id }}</span></td>
                                 <td>{{ report.category }}</td>
                                 <td>{{ report.inspector_name if report.inspector_name else '---' }}</td>
                                 <td>
