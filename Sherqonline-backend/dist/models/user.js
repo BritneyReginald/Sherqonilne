@@ -4,7 +4,9 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.findUserByEmailAndRole = findUserByEmailAndRole;
+exports.findUsersByEmailAndRole = findUsersByEmailAndRole;
 exports.findUserById = findUserById;
+exports.getClientPasswordHashesByEmail = getClientPasswordHashesByEmail;
 exports.createUser = createUser;
 exports.linkClientToSite = linkClientToSite;
 exports.assignInspectorToSites = assignInspectorToSites;
@@ -19,101 +21,92 @@ exports.getFirstAiderSiteIds = getFirstAiderSiteIds;
 exports.replaceFirstAiderSites = replaceFirstAiderSites;
 // models/user.ts
 const db_1 = __importDefault(require("../config/db"));
+const httpError = (status, message) => Object.assign(new Error(message), { status });
 // --- Core lookups ---
-// Used by each of the 3 login endpoints — role is baked into the query,
-// so a client credential can't authenticate on the inspector endpoint even
+// Used by the staff / inspector / first-aider logins — role is baked into the
+// query, so a credential can't authenticate on another role's endpoint even
 // if the password happened to match some other row.
 async function findUserByEmailAndRole(email, role) {
     const result = await db_1.default.query(`SELECT * FROM users WHERE email = $1 AND role = $2`, [email, role]);
     return result.rows[0] ?? null;
 }
+/**
+ * Every account that could be the one logging in with this identifier.
+ *
+ * Several client logins (one per site) can share the same email, so a
+ * client login can match more than one row. The caller checks the password
+ * against each candidate to find which site the person is signing in to.
+ * Client accounts that aren't linked to a site are ignored.
+ */
+async function findUsersByEmailAndRole(email, role) {
+    if (role === "client") {
+        const result = await db_1.default.query(`
+      SELECT u.*
+      FROM users u
+      JOIN client_users cu ON cu.user_id = u.id
+      WHERE LOWER(u.email) = LOWER($1)
+        AND u.role = 'client'
+      ORDER BY u.id
+      `, [email]);
+        return result.rows;
+    }
+    const result = await db_1.default.query(`SELECT * FROM users WHERE email = $1 AND role = $2`, [email, role]);
+    return result.rows;
+}
 async function findUserById(id) {
     const result = await db_1.default.query(`SELECT * FROM users WHERE id = $1`, [id]);
     return result.rows[0] ?? null;
 }
+/**
+ * Password hashes of the client logins that already use this email.
+ * Used when issuing a new login so two logins with the same email never
+ * end up with the same password (the password is what tells them apart).
+ */
+async function getClientPasswordHashesByEmail(email, excludeUserId) {
+    const result = await db_1.default.query(`SELECT password_hash FROM users
+      WHERE LOWER(email) = LOWER($1)
+        AND role = 'client'
+        AND ($2::int IS NULL OR id <> $2)`, [email, excludeUserId ?? null]);
+    return result.rows.map((r) => r.password_hash);
+}
 // --- Creation (RSS-only actions) ---
 async function createUser(email, passwordHash, role, createdBy) {
     const normalizedEmail = email.trim().toLowerCase();
-    /*
-     * Find an existing account with this email.
-     *
-     * We also check whether the account is currently linked
-     * to a client site.
-     */
-    const existingResult = await db_1.default.query(`
-    SELECT
-      u.*,
-      cu.site_id
-    FROM users u
-    LEFT JOIN client_users cu
-      ON cu.user_id = u.id
-    WHERE LOWER(u.email) = LOWER($1)
-    LIMIT 1
-    `, [normalizedEmail]);
-    const existingUser = existingResult.rows[0];
-    /*
-     * ============================================================
-     * NO EXISTING USER
-     * ============================================================
-     */
-    if (!existingUser) {
-        const result = await db_1.default.query(`
-      INSERT INTO users (
-        email,
-        password_hash,
-        role,
-        status,
-        created_by
-      )
-      VALUES ($1, $2, $3, 'invited', $4)
-      RETURNING *
-      `, [normalizedEmail, passwordHash, role, createdBy]);
-        return result.rows[0];
+    if (role === "client") {
+        /*
+         * Client logins may share an email: the same person or company can
+         * have a separate portal for each site. The only thing we refuse is
+         * an email that already belongs to a staff / inspector / first-aider
+         * account.
+         */
+        const conflict = await db_1.default.query(`SELECT 1 FROM users
+        WHERE LOWER(email) = LOWER($1) AND role <> 'client'
+        LIMIT 1`, [normalizedEmail]);
+        if (conflict.rows.length > 0) {
+            throw httpError(409, `The email ${normalizedEmail} already belongs to a staff account.`);
+        }
     }
-    /*
-     * ============================================================
-     * REUSE OLD CLIENT ACCOUNT
-     * ============================================================
-     *
-     * We allow this when:
-     *
-     * 1. It is a client account
-     * 2. The new account being created is also a client
-     * 3. The old account is disabled
-     *
-     * OR:
-     *
-     * 4. The old client account no longer has a site attached.
-     *
-     * The second condition handles clients that were deleted
-     * before we introduced the new disabled-account behaviour.
-     */
-    const isReusableClient = existingUser.role === "client" &&
-        role === "client" &&
-        (existingUser.status === "disabled" || existingUser.site_id === null);
-    if (isReusableClient) {
-        const result = await db_1.default.query(`
-      UPDATE users
-      SET
-        password_hash = $1,
-        role = 'client',
-        status = 'invited',
-        must_change_password = TRUE,
-        created_by = $2,
-        last_login_at = NULL
-      WHERE id = $3
-      RETURNING *
-      `, [passwordHash, createdBy, existingUser.id]);
-        return result.rows[0];
+    else {
+        /*
+         * Every other role must stay unique.
+         */
+        const existing = await db_1.default.query(`SELECT 1 FROM users WHERE email = $1 LIMIT 1`, [normalizedEmail]);
+        if (existing.rows.length > 0) {
+            throw httpError(409, `A user with email ${normalizedEmail} already exists.`);
+        }
     }
-    /*
-     * ============================================================
-     * EXISTING ACTIVE ACCOUNT
-     * ============================================================
-     *
-     * Do not overwrite a real active account.
-     */
-    throw new Error(`A user with email ${normalizedEmail} already exists.`);
+    const result = await db_1.default.query(`
+    INSERT INTO users (
+      email,
+      password_hash,
+      role,
+      status,
+      created_by
+    )
+    VALUES ($1, $2, $3, 'invited', $4)
+    RETURNING *
+    `, [normalizedEmail, passwordHash, role, createdBy]);
+    return result.rows[0];
 }
 async function linkClientToSite(userId, siteId) {
     await db_1.default.query(`INSERT INTO client_users (user_id, site_id) VALUES ($1, $2)`, [userId, siteId]);

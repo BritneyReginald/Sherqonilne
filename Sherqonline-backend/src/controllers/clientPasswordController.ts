@@ -1,17 +1,17 @@
-// controllers/clientPasswordController.ts  (NEW FILE)
+// controllers/clientPasswordController.ts
 import { Request, Response } from "express";
 import pool from "../config/db";
 import {
   decryptPassword,
   encryptPassword,
-  generateTempPassword,
+  generateUniqueClientPassword,
   hashPassword,
 } from "../services/authService";
 
 const findClientUser = async (siteId: number) => {
   const result = await pool.query(
     `
-    SELECT u.id, u.password_encrypted, u.password_iv
+    SELECT u.id, u.email, u.password_encrypted, u.password_iv
     FROM client_users cu
     JOIN users u ON u.id = cu.user_id
     WHERE cu.site_id = $1
@@ -65,6 +65,10 @@ export const getClientPassword = async (
 // RSS staff only. Generates a new temporary password for the site's
 // existing client login, replaces the old one (the old password stops
 // working) and returns the new one so it can be shown on screen.
+//
+// Several client logins can share one email, and the password is what
+// tells them apart at sign-in, so the new password is guaranteed not to
+// match any other login that uses the same email.
 export const resetClientPassword = async (
   req: Request,
   res: Response,
@@ -84,7 +88,7 @@ export const resetClientPassword = async (
       return;
     }
 
-    const newPassword = generateTempPassword();
+    const newPassword = await generateUniqueClientPassword(row.email, row.id);
     const passwordHash = await hashPassword(newPassword);
     const { encrypted, iv } = encryptPassword(newPassword);
 

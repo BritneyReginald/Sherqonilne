@@ -13,6 +13,7 @@ import {
   updateLastLogin,
   getClientSiteId,
   getInspectorSiteIds,
+  getClientPasswordHashesByEmail,
 } from "../models/user";
 import pool from "../config/db";
 
@@ -222,8 +223,6 @@ async function sendCredentialsEmail(args: {
     subject,
     html,
   });
-
-  
 }
 
 // --- Client credential issuance (RSS-only) ---
@@ -237,6 +236,40 @@ interface IssueClientCredentialsParams {
   loginUrl: string;
 }
 
+/**
+ * Several client logins can share one email (one per site), and the
+ * password is what tells them apart at sign-in. So a new password must
+ * never match the password of another login that uses the same email.
+ */
+export async function clientPasswordClashes(
+  email: string,
+  plain: string,
+  excludeUserId?: number,
+): Promise<boolean> {
+  const hashes = await getClientPasswordHashesByEmail(email, excludeUserId);
+
+  for (const hash of hashes) {
+    if (await verifyPassword(plain, hash)) return true;
+  }
+
+  return false;
+}
+
+export async function generateUniqueClientPassword(
+  email: string,
+  excludeUserId?: number,
+): Promise<string> {
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const candidate = generateTempPassword();
+
+    if (!(await clientPasswordClashes(email, candidate, excludeUserId))) {
+      return candidate;
+    }
+  }
+
+  throw new Error("Could not generate a unique password. Please try again.");
+}
+
 export async function issueCredentials(params: IssueClientCredentialsParams) {
   const { email, role, issuedByUserId, siteId, siteName, loginUrl } = params;
 
@@ -244,18 +277,35 @@ export async function issueCredentials(params: IssueClientCredentialsParams) {
     throw new Error("siteId is required for client accounts");
   }
 
-  const tempPassword = generateTempPassword();
+  const cleanEmail = email.trim().toLowerCase();
+
+  const tempPassword = await generateUniqueClientPassword(cleanEmail);
   const passwordHash = await hashPassword(tempPassword);
 
-  const user = await createUser(email, passwordHash, role, issuedByUserId);
+  const user = await createUser(cleanEmail, passwordHash, role, issuedByUserId);
 
-  await linkClientToSite(user.id, siteId);
+  try {
+    // Keep the encrypted copy so RSS staff can view the password later
+    const { encrypted, iv } = encryptPassword(tempPassword);
+    await pool.query(
+      `UPDATE users SET password_encrypted = $1, password_iv = $2 WHERE id = $3`,
+      [encrypted, iv, user.id],
+    );
+
+    await linkClientToSite(user.id, siteId);
+  } catch (err) {
+    // Don't leave a half-created login behind
+    await pool
+      .query(`DELETE FROM users WHERE id = $1 AND role = 'client'`, [user.id])
+      .catch(() => undefined);
+    throw err;
+  }
 
   let deliveryStatus = "sent";
   try {
     await sendCredentialsEmail({
       identifierLabel: "Email",
-      identifier: email,
+      identifier: cleanEmail,
       tempPassword,
       loginUrl,
       role,

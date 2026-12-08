@@ -267,7 +267,7 @@ WHERE la.site_id IS NULL AND la.employee_id = e.id;
       CREATE TABLE IF NOT EXISTS users (
         id SERIAL PRIMARY KEY,
 
-        email VARCHAR(255) UNIQUE NOT NULL,
+        email VARCHAR(255) NOT NULL,
 
         password_hash VARCHAR(255) NOT NULL,
         password_encrypted TEXT,
@@ -292,6 +292,35 @@ WHERE la.site_id IS NULL AND la.employee_id = e.id;
 
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       );
+    `);
+
+    /*
+     * MIGRATION: client logins may share an email (one login per site).
+     * Drop the old global UNIQUE rule on users.email and replace it with
+     * one that only applies to non-client roles.
+     */
+    const emailUnique = await client.query(`
+      SELECT con.conname
+      FROM pg_constraint con
+      JOIN pg_class rel ON rel.oid = con.conrelid
+      WHERE rel.relname = 'users'
+        AND con.contype = 'u'
+        AND (
+          SELECT array_agg(att.attname::text)
+          FROM unnest(con.conkey) AS k
+          JOIN pg_attribute att
+            ON att.attrelid = con.conrelid AND att.attnum = k
+        ) = ARRAY['email']
+    `);
+
+    for (const row of emailUnique.rows) {
+      await client.query(`ALTER TABLE users DROP CONSTRAINT "${row.conname}"`);
+    }
+
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS uniq_users_email_non_client
+        ON users (email)
+        WHERE role <> 'client'
     `);
     /*
      * ============================================================

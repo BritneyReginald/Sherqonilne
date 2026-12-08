@@ -12,6 +12,8 @@ exports.signToken = signToken;
 exports.verifyToken = verifyToken;
 exports.buildTokenForUser = buildTokenForUser;
 exports.getInspectorSites = getInspectorSites;
+exports.clientPasswordClashes = clientPasswordClashes;
+exports.generateUniqueClientPassword = generateUniqueClientPassword;
 exports.issueCredentials = issueCredentials;
 exports.createInspectorStaff = createInspectorStaff;
 exports.provisionInspector = provisionInspector;
@@ -159,20 +161,55 @@ async function sendCredentialsEmail(args) {
         html,
     });
 }
+/**
+ * Several client logins can share one email (one per site), and the
+ * password is what tells them apart at sign-in. So a new password must
+ * never match the password of another login that uses the same email.
+ */
+async function clientPasswordClashes(email, plain, excludeUserId) {
+    const hashes = await (0, user_1.getClientPasswordHashesByEmail)(email, excludeUserId);
+    for (const hash of hashes) {
+        if (await verifyPassword(plain, hash))
+            return true;
+    }
+    return false;
+}
+async function generateUniqueClientPassword(email, excludeUserId) {
+    for (let attempt = 0; attempt < 10; attempt++) {
+        const candidate = generateTempPassword();
+        if (!(await clientPasswordClashes(email, candidate, excludeUserId))) {
+            return candidate;
+        }
+    }
+    throw new Error("Could not generate a unique password. Please try again.");
+}
 async function issueCredentials(params) {
     const { email, role, issuedByUserId, siteId, siteName, loginUrl } = params;
     if (!siteId) {
         throw new Error("siteId is required for client accounts");
     }
-    const tempPassword = generateTempPassword();
+    const cleanEmail = email.trim().toLowerCase();
+    const tempPassword = await generateUniqueClientPassword(cleanEmail);
     const passwordHash = await hashPassword(tempPassword);
-    const user = await (0, user_1.createUser)(email, passwordHash, role, issuedByUserId);
-    await (0, user_1.linkClientToSite)(user.id, siteId);
+    const user = await (0, user_1.createUser)(cleanEmail, passwordHash, role, issuedByUserId);
+    try {
+        // Keep the encrypted copy so RSS staff can view the password later
+        const { encrypted, iv } = encryptPassword(tempPassword);
+        await db_1.default.query(`UPDATE users SET password_encrypted = $1, password_iv = $2 WHERE id = $3`, [encrypted, iv, user.id]);
+        await (0, user_1.linkClientToSite)(user.id, siteId);
+    }
+    catch (err) {
+        // Don't leave a half-created login behind
+        await db_1.default
+            .query(`DELETE FROM users WHERE id = $1 AND role = 'client'`, [user.id])
+            .catch(() => undefined);
+        throw err;
+    }
     let deliveryStatus = "sent";
     try {
         await sendCredentialsEmail({
             identifierLabel: "Email",
-            identifier: email,
+            identifier: cleanEmail,
             tempPassword,
             loginUrl,
             role,
