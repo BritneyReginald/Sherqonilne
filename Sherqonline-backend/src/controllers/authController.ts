@@ -1,6 +1,11 @@
 // controllers/authController.ts
 import { Request, Response } from "express";
-import { findUserByEmailAndRole } from "../models/user";
+import {
+  findUserByEmailAndRole,
+  findUsersByEmailAndRole,
+} from "../models/user";
+
+import type { User } from "../models/user";
 import {
   verifyPassword,
   buildTokenForUser,
@@ -41,9 +46,6 @@ async function handleLogin(
   role: "rss_staff" | "client" | "inspector" | "first_aider",
 ) {
   try {
-    // Inspectors and first aiders log in with a generated username (stored in
-    // users.email). Accept either `username` or `email` in the body so
-    // existing clients keep working.
     const { email, username, password } = req.body;
     const identifier = String(username ?? email ?? "").trim();
 
@@ -56,9 +58,33 @@ async function handleLogin(
       });
     }
 
-    const user = await findUserByEmailAndRole(identifier, role);
+    let user: User | null = null;
+    let validPassword = false;
 
-    if (!user) {
+    if (role === "client") {
+      // Client emails may be shared across multiple site accounts.
+      // Find every matching account and check the password against each.
+      const candidates = await findUsersByEmailAndRole(identifier, role);
+
+      for (const candidate of candidates) {
+        const matches = await verifyPassword(password, candidate.password_hash);
+
+        if (matches) {
+          user = candidate;
+          validPassword = true;
+          break;
+        }
+      }
+    } else {
+      // Preserve the existing login behaviour for other roles.
+      user = await findUserByEmailAndRole(identifier, role);
+
+      if (user) {
+        validPassword = await verifyPassword(password, user.password_hash);
+      }
+    }
+
+    if (!user || !validPassword) {
       return res.status(401).json({
         error: `Invalid ${identifierLabel} or password`,
       });
@@ -70,14 +96,6 @@ async function handleLogin(
       });
     }
 
-    const validPassword = await verifyPassword(password, user.password_hash);
-
-    if (!validPassword) {
-      return res.status(401).json({
-        error: `Invalid ${identifierLabel} or password`,
-      });
-    }
-
     let company = null;
     let fullName: string | undefined;
     let surname: string | undefined;
@@ -85,15 +103,15 @@ async function handleLogin(
     if (role === "client") {
       const companyResult = await pool.query(
         `
-    SELECT
-      s.id,
-      s.name,
-      s.logo
-    FROM client_users cu
-    JOIN sites s ON s.id = cu.site_id
-    WHERE cu.user_id = $1
-    LIMIT 1
-    `,
+        SELECT
+          s.id,
+          s.name,
+          s.logo
+        FROM client_users cu
+        JOIN sites s ON s.id = cu.site_id
+        WHERE cu.user_id = $1
+        LIMIT 1
+        `,
         [user.id],
       );
 
