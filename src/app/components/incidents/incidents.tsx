@@ -43,6 +43,30 @@ interface SiteOption {
 
 type PendingPatch = { recordId: number; field: string; value: any };
 
+/**
+ * What the register's "Details" column shows for a record.
+ * Injury records used to dump their whole description block here, so they
+ * now show a short label for the kind of injury report instead.
+ */
+const getDetailsLabel = (record: IncidentRecord): string => {
+  if (record.type === "incident") return record.category ?? "";
+
+  if (record.type === "injury") {
+    // The API can return either camelCase or snake_case
+    const kind = String(
+      (record as any).injuryType ?? (record as any).injury_type ?? "",
+    )
+      .toLowerCase()
+      .replace(/[_-]/g, "");
+
+    return kind === "firstaid"
+      ? "First Aid Case Dressing"
+      : "Injured sent to hospital";
+  }
+
+  return record.description ?? "";
+};
+
 export default function Incidents() {
   const { user } = useAuth();
   // Client portal: no site pickers anywhere, the backend pins every
@@ -510,11 +534,7 @@ export default function Incidents() {
                   <tr key={record.id} className="border-t hover:bg-gray-50">
                     <td className="p-3 capitalize">{record.type}</td>
                     <td className="p-3">{record.title || "—"}</td>
-                    <td className="p-3">
-                      {record.type === "incident"
-                        ? record.category
-                        : record.description}
-                    </td>
+                    <td className="p-3">{getDetailsLabel(record)}</td>
                     <td className="p-3">
                       <span
                         className={`px-2 py-1 rounded-full text-xs ${getStatusColor(record.status)}`}

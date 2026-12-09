@@ -35,3 +35,22 @@ const NO_RATING = "bg-gray-200 text-gray-700";
 /** Tailwind classes (background + text) for a rating such as "High Risk". */
 export const riskRatingColor = (rating?: string | null): string =>
   (rating && RISK_RATING_COLORS[rating]) || NO_RATING;
+
+type RGB = [number, number, number];
+
+/**
+ * The same colours as above as RGB values, for the generated PDF
+ * (jsPDF can't use Tailwind classes). These are the Tailwind shades:
+ * red-600, orange-600, yellow-300, green-600, green-300.
+ */
+export const RISK_RATING_PDF: Record<string, { fill: RGB; text: RGB }> = {
+  Critical: { fill: [220, 38, 38], text: [255, 255, 255] },
+  "High Risk": { fill: [234, 88, 12], text: [255, 255, 255] },
+  "Substantial Risk": { fill: [253, 224, 71], text: [17, 24, 39] },
+  "Possible Risk": { fill: [22, 163, 74], text: [255, 255, 255] },
+  "Low Risk": { fill: [134, 239, 172], text: [17, 24, 39] },
+};
+
+/** PDF fill + text colour for a rating, or undefined if it has none. */
+export const riskRatingPdf = (rating?: string | null) =>
+  rating ? RISK_RATING_PDF[rating] : undefined;

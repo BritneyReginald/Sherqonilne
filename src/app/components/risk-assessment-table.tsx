@@ -1,5 +1,4 @@
 import React, { useRef } from "react";
-// import autoTable from "jspdf-autotable";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
 import { PageLayout } from "../components/page-layout";
@@ -12,6 +11,11 @@ import {
   calculateRiskScore,
   calculateRiskRating,
 } from "../utils/risk-utils";
+import {
+  RISK_RATING_LEGEND,
+  riskRatingColor,
+  riskRatingPdf,
+} from "../utils/risk-colors";
 
 interface RiskAssessmentTableProps {
   beforeControls: BeforeControlsData;
@@ -41,37 +45,55 @@ const buildPDF = () => {
 
   // ================= HEADER =================
 
-  pdf.setFontSize(18);
-  pdf.text(details.companyName || "Company Name", 14, 15);
+  const sideMargin = 14;
+  const logoMaxW = 45;
+  const logoMaxH = 24;
 
+  // Logo: scaled to FIT the box while keeping its own proportions,
+  // right-aligned to the page margin (never stretched or squashed).
   if (details.companyLogo) {
     try {
+      const props = pdf.getImageProperties(details.companyLogo);
+      const ratio = Math.min(logoMaxW / props.width, logoMaxH / props.height);
+      const logoW = props.width * ratio;
+      const logoH = props.height * ratio;
       pdf.addImage(
         details.companyLogo,
-        "PNG",
-        pageWidth - 45,
+        props.fileType,
+        pageWidth - sideMargin - logoW,
         8,
-        30,
-        20
+        logoW,
+        logoH
       );
     } catch (err) {
       console.warn("Logo failed to load");
     }
   }
 
-  pdf.setFontSize(12);
-  pdf.text("Risk Assessment Report", 14, 24);
+  pdf.setFontSize(20);
+  pdf.text(details.companyName || "Company Name", sideMargin, 17);
 
-  pdf.setFontSize(10);
-  pdf.text(`Task: ${details.taskDescription || "-"}`, 14, 32);
-  pdf.text(
-    `Assessors: ${
-      details.assessors?.filter(Boolean).join(", ") || "-"
-    }`,
-    14,
-    38
+  pdf.setFontSize(14);
+  pdf.text("Risk Assessment Report", sideMargin, 26);
+
+  // Detail lines wrap inside the space left of the logo, so a long
+  // task description can't run under the logo or into the next line.
+  pdf.setFontSize(11);
+  const detailWidth = pageWidth - sideMargin * 2 - logoMaxW - 6;
+  let headerY = 35;
+  const addDetailLine = (text: string) => {
+    const lines = pdf.splitTextToSize(text, detailWidth);
+    pdf.text(lines, sideMargin, headerY);
+    headerY += lines.length * 5.5;
+  };
+
+  addDetailLine(`Task: ${details.taskDescription || "-"}`);
+  addDetailLine(
+    `Assessors: ${details.assessors?.filter(Boolean).join(", ") || "-"}`
   );
-  pdf.text(`Date: ${details.assessmentDate || "-"}`, 14, 44);
+  addDetailLine(`Date: ${details.assessmentDate || "-"}`);
+
+  const tableStartY = headerY + 4;
 
   // ================= TABLE =================
 
@@ -126,7 +148,7 @@ const buildPDF = () => {
   });
 
   autoTable(pdf, {
-  startY: 50,
+  startY: tableStartY,
   head: [[
     "ID",
     "What are the Hazards and / or Aspects?",
@@ -143,69 +165,56 @@ const buildPDF = () => {
   ]],
   body: tableBody,
   styles: {
-    fontSize: 6,
-    cellPadding: 2,
+    fontSize: 8,
+    cellPadding: 2.5,
     overflow: "linebreak",
   },
   headStyles: {
     fillColor: [40, 40, 40],
     textColor: 255,
     halign: "center",
+    fontSize: 8,
   },
   bodyStyles: {
     valign: "middle",
   },
   theme: "grid",
-  margin: { left: 10, right: 10 },
+  margin: { left: 8, right: 8 },
+  columnStyles: {
+    0: { halign: "center" },
+    3: { halign: "center" },
+    4: { halign: "center" },
+    5: { halign: "center" },
+    6: { halign: "center" },
+    8: { halign: "center" },
+    9: { halign: "center" },
+    10: { halign: "center" },
+    11: { halign: "center" },
+  },
 
-  // ✅ ADD THIS BACK
+  // Colour the two rating columns with the shared risk colours
+  // (the same ones the Methodology page shows).
   didParseCell: function (data) {
     if (data.section === "body") {
       const columnIndex = data.column.index;
-      const rating = data.cell.raw;
 
       if (columnIndex === 6 || columnIndex === 11) {
-        switch (rating) {
-          case "Critical":
-            data.cell.styles.fillColor = [220, 38, 38]; // red
-            data.cell.styles.textColor = 255;
-            break;
-
-          case "High Risk":
-            data.cell.styles.fillColor = [249, 115, 22]; // orange
-            data.cell.styles.textColor = 255;
-            break;
-
-          case "Substantial Risk":
-            data.cell.styles.fillColor = [250, 204, 21]; // yellow
-            data.cell.styles.textColor = 0;
-            break;
-
-          case "Possible Risk":
-            data.cell.styles.fillColor = [59, 130, 246]; // blue
-            data.cell.styles.textColor = 255;
-            break;
-
-          case "Low Risk":
-            data.cell.styles.fillColor = [34, 197, 94]; // green
-            data.cell.styles.textColor = 255;
-            break;
+        const style = riskRatingPdf(String(data.cell.raw));
+        if (style) {
+          data.cell.styles.fillColor = style.fill;
+          data.cell.styles.textColor = style.text;
         }
       }
     }
   },
-
-  
 });
 
 
 // ================= METHODOLOGY PAGE =================
-// pdf.addPage();
 // ================= CONTINUE AFTER TABLE =================
 
 // Get where the table ended
 let currentY = (pdf as any).lastAutoTable.finalY || 50;
-// const pageHeight = pdf.internal.pageSize.getHeight();
 const bottomMargin = 20;
 
 // If not enough space left for methodology header + content
@@ -218,11 +227,11 @@ if (currentY + 40 > pageHeight - bottomMargin) {
 
 // ================= METHODOLOGY =================
 
-pdf.setFontSize(18);
+pdf.setFontSize(20);
 pdf.text("Risk Assessment Methodology", 14, currentY);
 currentY += 8;
 
-pdf.setFontSize(11);
+pdf.setFontSize(12);
 pdf.text(
   "This methodology is used to evaluate workplace hazards by determining the level of risk before and after control measures are applied.",
   14,
@@ -232,11 +241,11 @@ pdf.text(
 currentY += 15;
 
 // ===== Formula =====
-pdf.setFontSize(12);
+pdf.setFontSize(13);
 pdf.text("Risk Calculation Formula", 14, currentY);
 currentY += 7;
 
-pdf.setFontSize(11);
+pdf.setFontSize(12);
 pdf.text(
   "Risk Score (C) = Severity (A) × Probability (B)",
   14,
@@ -245,7 +254,7 @@ pdf.text(
 currentY += 12;
 
 // ===== Severity Table =====
-pdf.setFontSize(13);
+pdf.setFontSize(14);
 pdf.text("A. Consequence (Severity)", 14, currentY);
 currentY += 5;
 
@@ -259,7 +268,7 @@ autoTable(pdf, {
     [4, "Very Serious"],
     [5, "Disaster"],
   ],
-  styles: { fontSize: 10 },
+  styles: { fontSize: 11 },
   headStyles: { fillColor: [40, 40, 40], textColor: 255 },
   theme: "grid",
 });
@@ -273,7 +282,7 @@ if (currentY + 50 > pageHeight - bottomMargin) {
 }
 
 // ===== Probability Table =====
-pdf.setFontSize(13);
+pdf.setFontSize(14);
 pdf.text("B. Exposure (Probability)", 14, currentY);
 currentY += 5;
 
@@ -287,7 +296,7 @@ autoTable(pdf, {
     [4, "Likely", "50/50 chance of occurrence"],
     [5, "Almost certain", "Most likely outcome if event occurs"],
   ],
-  styles: { fontSize: 9 },
+  styles: { fontSize: 10 },
   headStyles: { fillColor: [40, 40, 40], textColor: 255 },
   theme: "grid",
 });
@@ -300,56 +309,26 @@ if (currentY + 40 > pageHeight - bottomMargin) {
 }
 
 // ===== Risk Rating Table =====
-pdf.setFontSize(13);
+pdf.setFontSize(14);
 pdf.text("Risk Rating Categories", 14, currentY);
 currentY += 5;
 
 autoTable(pdf, {
   startY: currentY,
   head: [["Risk Category", "Risk Rating"]],
-  body: [
-    ["Critical", "25"],
-    ["High Risk", "15 – 24"],
-    ["Substantial Risk", "12 – 14"],
-    ["Possible Risk", "4 – 11"],
-    ["Low Risk", "1 – 3"],
-  ],
-  styles: { fontSize: 10 },
+  body: RISK_RATING_LEGEND.map(({ category, range }) => [category, range]),
+  styles: { fontSize: 11 },
   headStyles: { fillColor: [40, 40, 40], textColor: 255 },
   theme: "grid",
 
   didParseCell: function (data) {
-    // Only apply styling to body cells
-    if (data.section === "body") {
-
-      // Only apply color to Risk Rating column (column index 1)
-      if (data.column.index === 1) {
-
-        const category = data.row.raw[0];
-
-        if (category === "Critical") {
-          data.cell.styles.fillColor = [229, 57, 53];
-          data.cell.styles.textColor = 255;
-        }
-
-        if (category === "High Risk") {
-          data.cell.styles.fillColor = [255, 143, 0];
-          data.cell.styles.textColor = 255;
-        }
-
-        if (category === "Substantial Risk") {
-          data.cell.styles.fillColor = [255, 143, 0];
-        }
-
-        if (category === "Possible Risk") {
-          data.cell.styles.fillColor = [253, 216, 53];
-        }
-
-        if (category === "Low Risk") {
-          data.cell.styles.fillColor = [56, 142, 60];
-          data.cell.styles.textColor = 255;
-        }
-
+    // Colour only the Risk Rating column (index 1) of the body rows
+    if (data.section === "body" && data.column.index === 1) {
+      const category = String((data.row.raw as any[])[0]);
+      const style = riskRatingPdf(category);
+      if (style) {
+        data.cell.styles.fillColor = style.fill;
+        data.cell.styles.textColor = style.text;
       }
     }
   },
@@ -361,7 +340,7 @@ const totalPages = pdf.getNumberOfPages();
 for (let i = 1; i <= totalPages; i++) {
   pdf.setPage(i);
 
-  pdf.setFontSize(8);
+  pdf.setFontSize(9);
 
   // Page numbering (ALL pages)
   pdf.text(
@@ -369,8 +348,6 @@ for (let i = 1; i <= totalPages; i++) {
     pageWidth - 35,
     pageHeight - 5
   );
-
-  
 }
 
 
@@ -397,25 +374,6 @@ const handlePrintPDF = () => {
   pdf.autoPrint();
   window.open(pdf.output("bloburl"), "_blank");
 };
-
-
-
-  const ratingClass = (rating: string) => {
-    switch (rating) {
-      case "Critical":
-        return "bg-red-600 text-white";
-      case "High Risk":
-        return "bg-orange-500 text-white";
-      case "Substantial Risk":
-        return "bg-yellow-400 text-black";
-      case "Possible Risk":
-        return "bg-blue-400 text-white";
-      case "Low Risk":
-        return "bg-green-500 text-white";
-      default:
-        return "bg-gray-200 text-gray-700";
-    }
-  };
 
   const hazards = beforeControls?.hazards ?? [];
 
@@ -548,7 +506,7 @@ const handlePrintPDF = () => {
                       <td
                         className={`border p-2 text-center font-semibold ${
                           beforeRating
-                            ? ratingClass(beforeRating)
+                            ? riskRatingColor(beforeRating)
                             : ""
                         }`}
                       >
@@ -569,7 +527,7 @@ const handlePrintPDF = () => {
                       <td
                         className={`border p-2 text-center font-semibold ${
                           afterRating
-                            ? ratingClass(afterRating)
+                            ? riskRatingColor(afterRating)
                             : ""
                         }`}
                       >

@@ -1,4 +1,5 @@
 import { PageLayout } from "../components/page-layout";
+import { riskRatingColor } from "../utils/risk-colors";
 
 export interface RiskItem {
   id: number;
@@ -25,22 +26,10 @@ interface RiskAssessmentSummaryProps {
   onSubmit: () => void;
 }
 
-const ratingColor = (rating: string) => {
-  switch (rating) {
-    case "Critical":
-      return "bg-red-200";
-    case "High Risk":
-      return "bg-orange-200";
-    case "Substantial Risk":
-      return "bg-yellow-200";
-    case "Possible Risk":
-      return "bg-blue-100";
-    case "Low Risk":
-      return "bg-green-200";
-    default:
-      return "";
-  }
-};
+// Same colours as the Methodology page (shared in utils/risk-colors).
+// A missing rating shows as a plain "-" cell with no colour.
+const ratingColor = (rating?: string | null) =>
+  rating ? riskRatingColor(rating) : "";
 
 export function RiskAssessmentSummary({
   data,
@@ -139,7 +128,7 @@ export function RiskAssessmentSummary({
 
                 <td
                   className={`border p-2 text-center font-semibold ${ratingColor(
-                    item.after?.rating || ""
+                    item.after?.rating
                   )}`}
                 >
                   {item.after?.rating || "-"}
