@@ -124,6 +124,11 @@
                 <h2 class="fw-bold" style="color: #1a365d;">Management Overview</h2>
                 {% if session.get('site_name') %}<span class="badge rounded-pill" style="background:#99cc33; color:#1a365d; font-size:0.95rem; padding:8px 14px;">{{ session.get('site_name') }}</span>{% endif %}
             </div>
+            {% if session.get('role') %}
+            <div class="text-muted small mb-3" style="margin-top:-12px;">Signed in as {{ session.get('username') }} &middot; {{ session.get('role') }}</div>
+            {% endif %}
+            <div class="d-none">
+            </div>
 
             <!-- Metric Cards Side-by-Side -->
             <div class="metrics-row">
