@@ -33,9 +33,6 @@ function getLoginUrl(name) {
 }
 async function handleLogin(req, res, role) {
     try {
-        // Inspectors and first aiders log in with a generated username (stored in
-        // users.email). Accept either `username` or `email` in the body so
-        // existing clients keep working.
         const { email, username, password } = req.body;
         const identifier = String(username ?? email ?? "").trim();
         const usesUsername = role === "inspector" || role === "first_aider";
@@ -45,8 +42,29 @@ async function handleLogin(req, res, role) {
                 error: `${usesUsername ? "Username" : "Email"} and password are required`,
             });
         }
-        const user = await (0, user_1.findUserByEmailAndRole)(identifier, role);
-        if (!user) {
+        let user = null;
+        let validPassword = false;
+        if (role === "client") {
+            // Client emails may be shared across multiple site accounts.
+            // Find every matching account and check the password against each.
+            const candidates = await (0, user_1.findUsersByEmailAndRole)(identifier, role);
+            for (const candidate of candidates) {
+                const matches = await (0, authService_1.verifyPassword)(password, candidate.password_hash);
+                if (matches) {
+                    user = candidate;
+                    validPassword = true;
+                    break;
+                }
+            }
+        }
+        else {
+            // Preserve the existing login behaviour for other roles.
+            user = await (0, user_1.findUserByEmailAndRole)(identifier, role);
+            if (user) {
+                validPassword = await (0, authService_1.verifyPassword)(password, user.password_hash);
+            }
+        }
+        if (!user || !validPassword) {
             return res.status(401).json({
                 error: `Invalid ${identifierLabel} or password`,
             });
@@ -56,26 +74,20 @@ async function handleLogin(req, res, role) {
                 error: "This account has been disabled",
             });
         }
-        const validPassword = await (0, authService_1.verifyPassword)(password, user.password_hash);
-        if (!validPassword) {
-            return res.status(401).json({
-                error: `Invalid ${identifierLabel} or password`,
-            });
-        }
         let company = null;
         let fullName;
         let surname;
         if (role === "client") {
             const companyResult = await db_1.default.query(`
-    SELECT
-      s.id,
-      s.name,
-      s.logo
-    FROM client_users cu
-    JOIN sites s ON s.id = cu.site_id
-    WHERE cu.user_id = $1
-    LIMIT 1
-    `, [user.id]);
+        SELECT
+          s.id,
+          s.name,
+          s.logo
+        FROM client_users cu
+        JOIN sites s ON s.id = cu.site_id
+        WHERE cu.user_id = $1
+        LIMIT 1
+        `, [user.id]);
             company = companyResult.rows[0] ?? null;
         }
         if (role === "first_aider") {
