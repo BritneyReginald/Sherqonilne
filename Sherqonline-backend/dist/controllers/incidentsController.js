@@ -1,6 +1,6 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.deleteEvidenceFileController = exports.getEvidenceFileUrl = exports.uploadEvidenceController = exports.updateInvestigationController = exports.deleteIncidentRecordController = exports.updateIncidentStatusController = exports.editIncidentRecord = exports.getIncidentRecord = exports.getAllIncidentRecords = exports.addIncidentRecord = void 0;
+exports.deleteEvidenceFileController = exports.getEvidenceFileUrl = exports.uploadEvidenceController = exports.updateInvestigationController = exports.restoreIncidentRecordController = exports.listArchivedIncidentRecords = exports.deleteIncidentRecordController = exports.updateIncidentStatusController = exports.editIncidentRecord = exports.getIncidentRecord = exports.getAllIncidentRecords = exports.addIncidentRecord = void 0;
 const incidentRecords_1 = require("../models/incidentRecords");
 const investigations_1 = require("../models/investigations");
 const incidentEvidence_1 = require("../models/incidentEvidence");
@@ -346,33 +346,44 @@ const updateIncidentStatusController = async (req, res) => {
     }
 };
 exports.updateIncidentStatusController = updateIncidentStatusController;
+const currentUserId = (req) => req.user?.id ?? null;
 const deleteIncidentRecordController = async (req, res) => {
     try {
-        const id = Number(req.params.id);
-        const evidenceRows = await (0, incidentEvidence_1.getEvidenceForRecord)(id);
-        const deleted = await (0, incidentRecords_1.deleteIncidentRecord)(id);
+        const deleted = await (0, incidentRecords_1.softDeleteIncidentRecord)(Number(req.params.id), currentUserId(req));
         if (!deleted) {
             res.status(404).json({ message: "Record not found" });
             return;
         }
-        // Clean up evidence blobs so nothing gets orphaned in Blob
-        // Storage once the DB rows referencing them are gone (evidence
-        // and first_aid_entries rows themselves cascade-delete via FK).
-        for (const file of evidenceRows) {
-            try {
-                await (0, azureBlobIncidents_1.deleteIncidentEvidence)(file.file_blob_name);
-            }
-            catch (cleanupError) {
-                console.error("Failed to clean up Azure blob:", cleanupError);
-            }
-        }
-        res.json({ message: "Record permanently deleted", id: deleted.id });
+        res.json({ message: "Record moved to the recycle bin", id: deleted.id });
     }
     catch (err) {
         res.status(500).json({ error: err.message });
     }
 };
 exports.deleteIncidentRecordController = deleteIncidentRecordController;
+const listArchivedIncidentRecords = async (_req, res) => {
+    try {
+        res.json(await (0, incidentRecords_1.getArchivedIncidentRecords)());
+    }
+    catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+};
+exports.listArchivedIncidentRecords = listArchivedIncidentRecords;
+const restoreIncidentRecordController = async (req, res) => {
+    try {
+        const restored = await (0, incidentRecords_1.restoreIncidentRecord)(Number(req.params.id));
+        if (!restored) {
+            res.status(404).json({ message: "Deleted record not found" });
+            return;
+        }
+        res.json({ message: "Record restored", id: restored.id });
+    }
+    catch (err) {
+        res.status(500).json({ error: err.message });
+    }
+};
+exports.restoreIncidentRecordController = restoreIncidentRecordController;
 /* ------------------------------------------------------------------
  * Investigation
  * ------------------------------------------------------------------ */

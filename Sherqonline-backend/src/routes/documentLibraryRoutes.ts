@@ -5,6 +5,9 @@ import {
   listFolders,
   addFolder,
   editFolder,
+  removeFolder,
+  listDeletedFolders,
+  restoreFolderController,
   downloadFolderZip,
   listDocuments,
   editDocument,
@@ -69,6 +72,13 @@ folders.patch(
   requireFolderInScope("parentId", { optional: true }),
   editFolder,
 );
+
+// Recycle bin for folders (RSS only), same as archived documents.
+folders.get("/archived", authorize("rss_staff"), listDeletedFolders);
+folders.patch("/:id/restore", authorize("rss_staff"), restoreFolderController);
+
+// Delete = move the folder (with its subfolders and documents) to the recycle bin
+folders.delete("/:id", removeFolder);
 
 folders.get("/:id/documents", listDocuments);
 folders.get("/:id/download", downloadFolderZip);

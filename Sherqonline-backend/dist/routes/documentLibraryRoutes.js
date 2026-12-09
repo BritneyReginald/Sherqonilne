@@ -30,6 +30,11 @@ folders.post("/", (0, clientGuards_1.requireFolderInScope)("parentId", { optiona
 // Rename and/or move. The folder itself is scope-checked by the ":id" param;
 // the destination (parentId) must also be one of the caller's folders.
 folders.patch("/:id", (0, clientGuards_1.requireFolderInScope)("parentId", { optional: true }), documentLibraryController_1.editFolder);
+// Recycle bin for folders (RSS only), same as archived documents.
+folders.get("/archived", (0, authMiddleware_1.authorize)("rss_staff"), documentLibraryController_1.listDeletedFolders);
+folders.patch("/:id/restore", (0, authMiddleware_1.authorize)("rss_staff"), documentLibraryController_1.restoreFolderController);
+// Delete = move the folder (with its subfolders and documents) to the recycle bin
+folders.delete("/:id", documentLibraryController_1.removeFolder);
 folders.get("/:id/documents", documentLibraryController_1.listDocuments);
 folders.get("/:id/download", documentLibraryController_1.downloadFolderZip);
 /* ----------------------------- documents ----------------------------- */

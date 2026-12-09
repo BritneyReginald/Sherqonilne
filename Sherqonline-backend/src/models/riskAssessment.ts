@@ -85,22 +85,27 @@ export const createRiskAssessment = async (
 /**
  * siteIds undefined  -> every assessment (RSS staff)
  * siteIds number[]   -> only those sites (clients)
+ * Assessments in the recycle bin are never returned.
  */
 export const getRiskAssessments = async (siteIds?: number[]) => {
   const result = siteIds
     ? await pool.query(
-        "SELECT * FROM risk_assessments WHERE site_id = ANY($1::int[]) ORDER BY saved_date DESC, id DESC",
+        `SELECT * FROM risk_assessments
+          WHERE deleted_at IS NULL AND site_id = ANY($1::int[])
+          ORDER BY saved_date DESC, id DESC`,
         [siteIds],
       )
     : await pool.query(
-        "SELECT * FROM risk_assessments ORDER BY saved_date DESC, id DESC",
+        `SELECT * FROM risk_assessments
+          WHERE deleted_at IS NULL
+          ORDER BY saved_date DESC, id DESC`,
       );
   return result.rows;
 };
 
 export const getRiskAssessmentById = async (id: number) => {
   const result = await pool.query(
-    "SELECT * FROM risk_assessments WHERE id = $1",
+    "SELECT * FROM risk_assessments WHERE id = $1 AND deleted_at IS NULL",
     [id],
   );
   return result.rows[0];
@@ -175,7 +180,7 @@ export const updateRiskAssessment = async (
     `
     UPDATE risk_assessments
     SET ${updates.join(", ")}
-    WHERE id = $${index}
+    WHERE id = $${index} AND deleted_at IS NULL
     RETURNING *;
     `,
     values,
@@ -184,14 +189,47 @@ export const updateRiskAssessment = async (
   return result.rows[0];
 };
 
-export const deleteRiskAssessment = async (id: number) => {
+/**
+ * Moves an assessment to the recycle bin. The row and its logo / PDF
+ * files are all kept, so a restore brings back exactly what was deleted.
+ */
+export const softDeleteRiskAssessment = async (
+  id: number,
+  userId: number | null,
+) => {
   const result = await pool.query(
     `
-    DELETE FROM risk_assessments
-    WHERE id = $1
-    RETURNING id, company_logo_blob_name, pdf_blob_name
+    UPDATE risk_assessments
+       SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
+     WHERE id = $1 AND deleted_at IS NULL
+     RETURNING id
+    `,
+    [id, userId],
+  );
+  return result.rows[0] || null;
+};
+
+export const getArchivedRiskAssessments = async () => {
+  const result = await pool.query(
+    `
+    SELECT id, reference_no, assessment_name, linked_site, saved_date, deleted_at
+      FROM risk_assessments
+     WHERE deleted_at IS NOT NULL
+     ORDER BY deleted_at DESC
+    `,
+  );
+  return result.rows;
+};
+
+export const restoreRiskAssessment = async (id: number) => {
+  const result = await pool.query(
+    `
+    UPDATE risk_assessments
+       SET deleted_at = NULL, deleted_by = NULL, updated_at = NOW()
+     WHERE id = $1 AND deleted_at IS NOT NULL
+     RETURNING id
     `,
     [id],
   );
-  return result.rows[0];
+  return result.rows[0] || null;
 };

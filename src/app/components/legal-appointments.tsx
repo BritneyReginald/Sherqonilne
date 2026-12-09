@@ -157,7 +157,7 @@ export function LegalAppointments({ employeeId }: LegalAppointmentsProps) {
 
   const handleDelete = async (appointment: LegalAppointment) => {
     const confirmed = window.confirm(
-      `Delete the legal appointment for ${appointment.employeeName}? This cannot be undone.`,
+      `Move the legal appointment for ${appointment.employeeName} to the Recycle Bin? You can restore it from there.`,
     );
     if (!confirmed) return;
 

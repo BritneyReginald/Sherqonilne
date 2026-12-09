@@ -8,6 +8,8 @@ import {
   editIncidentRecord,
   updateIncidentStatusController,
   deleteIncidentRecordController,
+  listArchivedIncidentRecords,
+  restoreIncidentRecordController,
   updateInvestigationController,
   uploadEvidenceController,
   getEvidenceFileUrl,
@@ -46,12 +48,21 @@ router.param(
 );
 
 // Reads (staff, clients, first aiders)
+// "/archived" (recycle bin, RSS only) MUST come before "/:id".
+router.get("/archived", authorize("rss_staff"), listArchivedIncidentRecords);
 router.get("/", getAllIncidentRecords);
 router.get("/:id", getIncidentRecord);
 router.get("/:id/evidence/:fileId/url", getEvidenceFileUrl);
 
 // Create / delete / workflow (staff + clients)
 router.post("/", authorize("rss_staff", "client"), addIncidentRecord);
+
+// Delete = move to the recycle bin; only RSS staff can restore
+router.post(
+  "/:id/restore",
+  authorize("rss_staff"),
+  restoreIncidentRecordController,
+);
 router.delete(
   "/:id",
   authorize("rss_staff", "client"),

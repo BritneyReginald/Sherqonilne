@@ -1,4 +1,5 @@
 import { PageLayout } from "../components/page-layout";
+import { RISK_RATING_LEGEND, riskRatingColor } from "../utils/risk-colors";
 
 export function RiskMethodology({ onNext }: { onNext: () => void }) {
   return (
@@ -67,7 +68,8 @@ export function RiskMethodology({ onNext }: { onNext: () => void }) {
         </tbody>
       </table>
 
-      {/* Risk Rating */}
+      {/* Risk Rating — colours come from utils/risk-colors so every
+          screen shows exactly these colours */}
       <h2 className="font-semibold mb-2">Risk Rating Categories</h2>
       <table className="w-full border mb-8">
         <thead className="bg-gray-100">
@@ -77,26 +79,16 @@ export function RiskMethodology({ onNext }: { onNext: () => void }) {
           </tr>
         </thead>
         <tbody>
-          <tr>
-            <td className="border p-2 font-semibold">Critical</td>
-            <td className="border p-2 bg-red-600 text-center">25</td>
-          </tr>
-          <tr>
-            <td className="border p-2 font-semibold">High Risk</td>
-            <td className="border p-2 bg-orange-600 text-center">15 – 24</td>
-          </tr>
-          <tr>
-            <td className="border p-2 font-semibold">Substantial Risk</td>
-            <td className="border p-2 bg-yellow-300 text-center">12 – 14</td>
-          </tr>
-          <tr>
-            <td className="border p-2 font-semibold">Possible Risk</td>
-            <td className="border p-2 bg-green-600 text-center">4 – 11</td>
-          </tr>
-          <tr>
-            <td className="border p-2 font-semibold">Low Risk</td>
-            <td className="border p-2 bg-green-300 text-center">1 – 3</td>
-          </tr>
+          {RISK_RATING_LEGEND.map(({ category, range }) => (
+            <tr key={category}>
+              <td className="border p-2 font-semibold">{category}</td>
+              <td
+                className={`border p-2 text-center font-semibold ${riskRatingColor(category)}`}
+              >
+                {range}
+              </td>
+            </tr>
+          ))}
         </tbody>
       </table>
 

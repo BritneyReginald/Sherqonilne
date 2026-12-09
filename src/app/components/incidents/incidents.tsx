@@ -270,7 +270,7 @@ export default function Incidents() {
 
   const handleDelete = async (id: number) => {
     const confirmDelete = confirm(
-      "Are you sure you want to delete this record?",
+      "Move this record to the Recycle Bin? You can restore it from there.",
     );
     if (!confirmDelete) return;
 

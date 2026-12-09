@@ -59,7 +59,7 @@ export const getLegalAppointmentById = async (id: number) => {
     SELECT la.*, s.logo AS site_logo
     FROM legal_appointments la
     LEFT JOIN sites s ON s.id = la.site_id
-    WHERE la.id = $1
+    WHERE la.id = $1 AND la.deleted_at IS NULL
     `,
     [id],
   );

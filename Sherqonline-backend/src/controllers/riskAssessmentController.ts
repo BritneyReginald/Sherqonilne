@@ -5,7 +5,9 @@ import {
   getRiskAssessments,
   getRiskAssessmentById,
   updateRiskAssessment,
-  deleteRiskAssessment,
+  softDeleteRiskAssessment,
+  getArchivedRiskAssessments,
+  restoreRiskAssessment,
 } from "../models/riskAssessment";
 
 import { resolveSite } from "../models/siteResolver";
@@ -29,6 +31,11 @@ function withFileUrls(row: any) {
       : null,
   };
 }
+
+// The logged-in user's id (set by authenticate). Used only to record
+// deleted_by; it is NOT a permission check.
+const currentUserId = (req: Request): number | null =>
+  ((req as any).user as { id?: number } | undefined)?.id ?? null;
 
 export const addRiskAssessment = async (req: Request, res: Response) => {
   try {
@@ -113,29 +120,53 @@ export const editRiskAssessment = async (req: Request, res: Response) => {
   }
 };
 
+// Moves the assessment to the recycle bin. The logo and PDF blobs are KEPT
+// so a restore brings the assessment back complete.
 export const deleteRiskAssessmentController = async (
   req: Request,
   res: Response,
 ) => {
   try {
-    const deleted = await deleteRiskAssessment(Number(req.params.id));
+    const deleted = await softDeleteRiskAssessment(
+      Number(req.params.id),
+      currentUserId(req),
+    );
     if (!deleted) return res.status(404).json({ message: "Risk assessment not found" });
-
-    if (deleted.company_logo_blob_name) {
-      await deleteRiskAssessmentFile(deleted.company_logo_blob_name).catch((err) =>
-        console.error("Failed to delete logo blob:", err),
-      );
-    }
-    if (deleted.pdf_blob_name) {
-      await deleteRiskAssessmentFile(deleted.pdf_blob_name).catch((err) =>
-        console.error("Failed to delete PDF blob:", err),
-      );
-    }
 
     res.json({ id: deleted.id });
   } catch (error: any) {
     console.error("Failed to delete risk assessment:", error);
     res.status(500).json({ message: error.message || "Failed to delete risk assessment" });
+  }
+};
+
+/** GET /risk-assessments/archived  (RSS staff only) */
+export const listArchivedRiskAssessments = async (
+  _req: Request,
+  res: Response,
+) => {
+  try {
+    res.json(await getArchivedRiskAssessments());
+  } catch (error: any) {
+    res.status(500).json({ message: error.message });
+  }
+};
+
+/** POST /risk-assessments/:id/restore  (RSS staff only) */
+export const restoreRiskAssessmentController = async (
+  req: Request,
+  res: Response,
+) => {
+  try {
+    const restored = await restoreRiskAssessment(Number(req.params.id));
+    if (!restored) {
+      return res
+        .status(404)
+        .json({ message: "Deleted risk assessment not found" });
+    }
+    res.json({ id: restored.id });
+  } catch (error: any) {
+    res.status(500).json({ message: error.message });
   }
 };
 

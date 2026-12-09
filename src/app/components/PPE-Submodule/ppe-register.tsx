@@ -9,23 +9,25 @@ import {
   AlertTriangle,
   Loader2,
   Trash2,
+  Pencil,
 } from "lucide-react";
 import {
   IssuePPEModal,
   PPECatalogueItem,
   EmployeeOption,
 } from "./issue-ppe-modal";
+import { EditPPEModal } from "./edit-ppe-modal";
 import { PPECatalogue } from "./ppe-catalogue";
 import { AlertBanner } from "../alert-banner";
 import { useAlerts } from "../../contexts/alert-context";
 import { useAuth } from "../../contexts/auth-context";
-import { SearchInput } from "../search-input";
 
 interface PPETransaction {
   id: number;
   employeeName: string;
   jobTitle: string | null;
   siteLocation: string | null;
+  ppeItemId: number | null;
   ppeItemName: string;
   ppeBrand: string | null;
   ppeSize: string | null;
@@ -60,7 +62,7 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
   const { user } = useAuth();
 
   // The backend only lets two roles into /ppe:
-  //   rss_staff : full access (issue, delete, catalogue, employee list)
+  //   rss_staff : full access (issue, edit, delete, catalogue, employee list)
   //   client    : read-only view of their own site's issue log
   // Any other role (inspector, first_aider, ...) is refused with 403, so we
   // don't fire requests for them; we show a clear message instead.
@@ -84,7 +86,9 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
   const [selectedCategory, setSelectedCategory] = useState("All PPE Types");
   const [selectedEmployeeFilter, setSelectedEmployeeFilter] =
     useState("All Employees");
-  const [search, setSearch] = useState("");
+
+  // Edit an issued record (fix mistakes)
+  const [editTarget, setEditTarget] = useState<PPETransaction | null>(null);
 
   // Delete (moves to Recycle Bin)
   const [deleteTarget, setDeleteTarget] = useState<PPETransaction | null>(null);
@@ -158,6 +162,7 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
       employeeName: t.employee_name,
       jobTitle: t.job_title,
       siteLocation: t.site_location,
+      ppeItemId: t.ppe_item_id ?? null,
       ppeItemName: t.ppe_item_name,
       ppeBrand: t.ppe_brand,
       ppeSize: t.ppe_size,
@@ -205,7 +210,7 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
     const data = await response.json();
 
     // Sizing and stock now come from the catalogue: size_type picks which
-    // sizes exist (S-L, 32-44, 3-12), size_stock is how many of each are left.
+    // sizes exist (S-XXXL, 32-44, 3-12), size_stock is how many of each are left.
     const formatted: PPECatalogueItem[] = data.map((item: any) => ({
       id: item.id,
       name: item.item_name,
@@ -247,6 +252,30 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
 
     await Promise.all([fetchTransactions(), fetchCatalogueItems()]);
     setShowIssueModal(false);
+  };
+
+  // Fix a mistake on an issued record. The server moves stock between the
+  // old and new item/size and recalculates the replacement date.
+  const handleEditPPE = async (
+    id: number,
+    data: {
+      itemId: number;
+      condition: string;
+      size?: string;
+      issueDate: string;
+    },
+  ) => {
+    const response = await fetch(`${API_URL}/ppe/transactions/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify(data),
+    });
+    if (!response.ok) {
+      const errBody = await response.json().catch(() => ({}));
+      throw new Error(errBody.error || "Failed to update PPE record");
+    }
+    await Promise.all([fetchTransactions(), fetchCatalogueItems()]);
+    setEditTarget(null);
   };
 
   const openDeleteConfirm = (t: PPETransaction) => {
@@ -339,23 +368,8 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
       selectedEmployeeFilter === "All Employees" ||
       transaction.employeeName === selectedEmployeeFilter;
 
-    const q = search.trim().toLowerCase();
-    const matchesSearch =
-      !q ||
-      [
-        transaction.employeeName,
-        transaction.jobTitle,
-        transaction.ppeItemName,
-        transaction.ppeBrand,
-        transaction.ppeCategory,
-      ].some((v) => (v ?? "").toLowerCase().includes(q));
-
     return (
-      matchesEmployeeId &&
-      matchesSite &&
-      matchesCategory &&
-      matchesEmployee &&
-      matchesSearch
+      matchesEmployeeId && matchesSite && matchesCategory && matchesEmployee
     );
   });
 
@@ -395,20 +409,33 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
     color: "#94A3B8",
   };
 
-  const DeleteButton = ({ t }: { t: PPETransaction }) =>
+  // Edit + delete buttons (staff only)
+  const ActionButtons = ({ t }: { t: PPETransaction }) =>
     isStaff ? (
-      <button
-        onClick={() => openDeleteConfirm(t)}
-        className="p-2 rounded-lg transition-colors hover:bg-red-500/10"
-        style={{ border: "1px solid rgba(255, 255, 255, 0.1)" }}
-        title="Delete (moves to Recycle Bin)"
-        aria-label={`Delete PPE record for ${t.employeeName}`}
-      >
-        <Trash2
-          className="size-4"
-          style={{ color: "var(--compliance-danger)" }}
-        />
-      </button>
+      <div className="flex items-center gap-2">
+        <button
+          onClick={() => setEditTarget(t)}
+          disabled={catalogueItems.length === 0}
+          className="p-2 rounded-lg transition-colors hover:bg-white/10 disabled:opacity-40"
+          style={{ border: "1px solid rgba(255, 255, 255, 0.1)" }}
+          title="Edit issued PPE"
+          aria-label={`Edit PPE record for ${t.employeeName}`}
+        >
+          <Pencil className="size-4" style={{ color: "#94A3B8" }} />
+        </button>
+        <button
+          onClick={() => openDeleteConfirm(t)}
+          className="p-2 rounded-lg transition-colors hover:bg-red-500/10"
+          style={{ border: "1px solid rgba(255, 255, 255, 0.1)" }}
+          title="Delete (moves to Recycle Bin)"
+          aria-label={`Delete PPE record for ${t.employeeName}`}
+        >
+          <Trash2
+            className="size-4"
+            style={{ color: "var(--compliance-danger)" }}
+          />
+        </button>
+      </div>
     ) : null;
 
   // Roles the backend refuses (inspector, first_aider, ...).
@@ -564,12 +591,6 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
                     </option>
                   ))}
                 </select>
-
-                <SearchInput
-                  value={search}
-                  onChange={setSearch}
-                  placeholder="Search employee, PPE item or brand…"
-                />
               </div>
 
               <div className="grid grid-cols-5 gap-4">
@@ -747,7 +768,7 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
                                 <Clock className="size-4" /> Pending
                               </span>
                             )}
-                            <DeleteButton t={t} />
+                            <ActionButtons t={t} />
                           </div>
                         </div>
                       );
@@ -927,7 +948,7 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
                               {hasAccess && (
                                 <td className="px-6 py-4">
                                   <div className="flex items-center justify-center">
-                                    <DeleteButton t={t} />
+                                    <ActionButtons t={t} />
                                   </div>
                                 </td>
                               )}
@@ -943,7 +964,7 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
         </div>
       </div>
 
-      {/* Staff-only: issuing PPE and managing the catalogue (RSS stock) */}
+      {/* Issuing PPE and managing the catalogue (RSS stock) */}
       {hasAccess && (
         <>
           <IssuePPEModal
@@ -959,6 +980,15 @@ export function PPERegister({ employeeId }: { employeeId?: string }) {
             onClose={() => setShowCatalogue(false)}
             onCatalogueChanged={fetchCatalogueItems}
           />
+
+          {isStaff && editTarget && (
+            <EditPPEModal
+              transaction={editTarget}
+              catalogueItems={catalogueItems}
+              onClose={() => setEditTarget(null)}
+              onSubmit={handleEditPPE}
+            />
+          )}
         </>
       )}
 

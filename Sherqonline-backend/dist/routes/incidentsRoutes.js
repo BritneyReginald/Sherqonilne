@@ -20,11 +20,15 @@ router.use(authMiddleware_1.authenticate, (0, authMiddleware_1.authorize)("rss_s
 // read or change another site's record.
 router.param("id", (0, siteScope_1.scopeByIdParam)((0, siteScope_1.lookupSite)("SELECT site_id FROM incident_records WHERE id = $1")));
 // Reads (staff, clients, first aiders)
+// "/archived" (recycle bin, RSS only) MUST come before "/:id".
+router.get("/archived", (0, authMiddleware_1.authorize)("rss_staff"), incidentsController_1.listArchivedIncidentRecords);
 router.get("/", incidentsController_1.getAllIncidentRecords);
 router.get("/:id", incidentsController_1.getIncidentRecord);
 router.get("/:id/evidence/:fileId/url", incidentsController_1.getEvidenceFileUrl);
 // Create / delete / workflow (staff + clients)
 router.post("/", (0, authMiddleware_1.authorize)("rss_staff", "client"), incidentsController_1.addIncidentRecord);
+// Delete = move to the recycle bin; only RSS staff can restore
+router.post("/:id/restore", (0, authMiddleware_1.authorize)("rss_staff"), incidentsController_1.restoreIncidentRecordController);
 router.delete("/:id", (0, authMiddleware_1.authorize)("rss_staff", "client"), incidentsController_1.deleteIncidentRecordController);
 router.patch("/:id/status", (0, authMiddleware_1.authorize)("rss_staff", "client"), incidentsController_1.updateIncidentStatusController);
 router.patch("/:id/investigation", (0, authMiddleware_1.authorize)("rss_staff", "client"), incidentsController_1.updateInvestigationController);

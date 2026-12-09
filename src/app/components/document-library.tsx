@@ -14,6 +14,8 @@ import {
   MoreVertical,
   Clock,
   Archive,
+  Pencil,
+  Trash2,
 } from "lucide-react";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
@@ -22,6 +24,9 @@ import { VersionHistoryDrawer } from "../components/version-history-drawer";
 import { ConfirmDeactivationModal } from "../components/confirm-deactivation-modal";
 import { CreateFolderModal } from "../components/create-folder-modal";
 import { UploadDocumentModal } from "../components/upload-document-modal";
+import { EditFolderModal } from "../components/edit-folder-modal";
+import { EditDocumentModal } from "../components/edit-document-modal";
+import { ConfirmDeleteFolderModal } from "../components/confirm-delete-folder-modal";
 import {
   ApiDocument,
   ApiEmployee,
@@ -29,12 +34,15 @@ import {
   ApiVersion,
   archiveDocument,
   createFolder,
+  deleteFolder,
   downloadFolderZip,
   fetchDocuments,
   fetchEmployees,
   fetchFileUrl,
   fetchFolders,
   fetchVersions,
+  updateDocument,
+  updateFolder,
   uploadDocument,
   uploadNewVersion,
 } from "../../api/documentLibrary";
@@ -112,6 +120,15 @@ export function DocumentLibrary() {
     parent: ApiFolder | null;
   }>(null);
   const [uploadModal, setUploadModal] = useState<UploadModalState>(null);
+  const [editFolderOpen, setEditFolderOpen] = useState(false);
+  const [docToEdit, setDocToEdit] = useState<ApiDocument | null>(null);
+
+  // Drag & drop: which folder is being dragged, and where it is hovering
+  // (a folder id, or "root" for the top-level drop zone)
+  const [draggingId, setDraggingId] = useState<number | null>(null);
+  const [dropTarget, setDropTarget] = useState<number | "root" | null>(null);
+
+  const [deleteFolderOpen, setDeleteFolderOpen] = useState(false);
 
   const [selectedDocument, setSelectedDocument] = useState<ApiDocument | null>(
     null,
@@ -234,7 +251,89 @@ export function DocumentLibrary() {
     }
   };
 
+  // Rename and/or move the selected folder. Throws on failure so the
+  // modal can show the server's message (duplicate name, loop, etc.).
+  const handleSaveFolder = async (name: string, parentId: number | null) => {
+    if (!activeFolder) return;
+    await updateFolder(activeFolder.id, { name, parentId });
+    await loadFolders();
+    if (parentId) {
+      setExpandedFolders((prev) =>
+        prev.includes(parentId) ? prev : [...prev, parentId],
+      );
+    }
+  };
+
   /* ---------------------------- documents ---------------------------- */
+
+  /* ------------------------- drag & drop move ------------------------- */
+
+  const dragged = folders.find((f) => f.id === draggingId) ?? null;
+
+  // Is `targetId` (null = top level) a valid place to drop the dragged folder?
+  const canDropOn = (targetId: number | null) => {
+    if (!dragged) return false;
+    if ((dragged.parent_id ?? null) === targetId) return false; // already there
+    if (targetId === null) return true;
+    if (targetId === dragged.id) return false;
+
+    const target = folders.find((f) => f.id === targetId);
+    if (!target) return false;
+    // Folders can only move within the same site
+    if ((target.site_id ?? null) !== (dragged.site_id ?? null)) return false;
+
+    // Never into its own subfolder (walk up from the target)
+    let cur: ApiFolder | undefined = target;
+    while (cur) {
+      if (cur.id === dragged.id) return false;
+      const parentId: number | null = cur.parent_id;
+      cur = parentId ? folders.find((f) => f.id === parentId) : undefined;
+    }
+    return true;
+  };
+
+  const endDrag = () => {
+    setDraggingId(null);
+    setDropTarget(null);
+  };
+
+  const handleDropOn = async (targetId: number | null) => {
+    const folder = dragged;
+    const allowed = canDropOn(targetId);
+    endDrag();
+    if (!folder || !allowed) return;
+    try {
+      await updateFolder(folder.id, { parentId: targetId });
+      await loadFolders();
+      if (targetId) {
+        setExpandedFolders((prev) =>
+          prev.includes(targetId) ? prev : [...prev, targetId],
+        );
+      }
+      setPageError("");
+    } catch (e: any) {
+      // e.g. a folder with that name already exists in the destination
+      setPageError(e.message);
+    }
+  };
+
+  // Throws on failure so the modal can show the server's reason
+  // (e.g. "This folder contains subfolders...").
+  const handleDeleteFolder = async () => {
+    if (!activeFolder) return;
+    const deleted = activeFolder;
+    await deleteFolder(deleted.id);
+
+    const data = await loadFolders();
+    setExpandedFolders((prev) => prev.filter((id) => id !== deleted.id));
+
+    // Land on the parent if there is one, otherwise the first top-level folder
+    const next =
+      (deleted.parent_id && data.find((f) => f.id === deleted.parent_id)) ||
+      data.find((f) => !f.parent_id) ||
+      null;
+    setActiveFolderId(next ? next.id : null);
+  };
 
   const handleUploadSubmit = async (formData: FormData) => {
     if (!uploadModal) return;
@@ -245,6 +344,16 @@ export function DocumentLibrary() {
     } else {
       await uploadNewVersion(uploadModal.doc.id, formData);
     }
+    await loadDocuments(activeFolderId);
+  };
+
+  const handleSaveDocument = async (data: {
+    name: string;
+    expiryDate: string | null;
+    lastUpdatedDate: string | null;
+  }) => {
+    if (!docToEdit) return;
+    await updateDocument(docToEdit.id, data);
     await loadDocuments(activeFolderId);
   };
 
@@ -292,7 +401,7 @@ export function DocumentLibrary() {
     e.stopPropagation();
     if (menu?.doc.id === doc.id) return setMenu(null);
     const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-    const MENU_HEIGHT = 200;
+    const MENU_HEIGHT = 240;
     const top =
       rect.bottom + MENU_HEIGHT > window.innerHeight
         ? rect.top - MENU_HEIGHT - 4
@@ -388,9 +497,51 @@ export function DocumentLibrary() {
                 onToggle={toggleFolder}
                 onSelect={setActiveFolderId}
                 siteNameById={isClient ? undefined : siteNameById}
+                draggingId={draggingId}
+                dropTarget={dropTarget}
+                canDropOn={canDropOn}
+                onDragStart={setDraggingId}
+                onDragEnd={endDrag}
+                onDropTarget={setDropTarget}
+                onDropOn={handleDropOn}
               />
             ))
           )}
+
+          {/* Drop zone: move a subfolder back to the top level.
+              Always rendered so the layout doesn't shift when a drag starts. */}
+          <div
+            className="mt-2 min-h-16 rounded-lg border-2 border-dashed flex items-center justify-center text-xs transition-colors"
+            style={{
+              borderColor:
+                draggingId && canDropOn(null)
+                  ? dropTarget === "root"
+                    ? "var(--brand-blue)"
+                    : "var(--grey-300)"
+                  : "transparent",
+              backgroundColor:
+                dropTarget === "root" ? "var(--brand-blue)10" : "transparent",
+              color: "var(--grey-500)",
+            }}
+            onDragOver={(e) => {
+              if (canDropOn(null)) {
+                e.preventDefault();
+                e.dataTransfer.dropEffect = "move";
+                if (dropTarget !== "root") setDropTarget("root");
+              }
+            }}
+            onDragLeave={() => {
+              if (dropTarget === "root") setDropTarget(null);
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              handleDropOn(null);
+            }}
+          >
+            {draggingId && canDropOn(null)
+              ? "Drop here to move to top level"
+              : ""}
+          </div>
         </div>
       </aside>
 
@@ -453,6 +604,32 @@ export function DocumentLibrary() {
             >
               <FolderPlus className="size-5" />
               New Subfolder
+            </button>
+
+            <button
+              onClick={() => setEditFolderOpen(true)}
+              disabled={!activeFolder}
+              className="px-4 py-2 rounded-lg flex items-center gap-2 font-medium transition-colors disabled:opacity-40"
+              style={{
+                backgroundColor: "var(--grey-100)",
+                color: "var(--grey-900)",
+              }}
+            >
+              <Pencil className="size-5" />
+              Rename / Move Folder
+            </button>
+
+            <button
+              onClick={() => setDeleteFolderOpen(true)}
+              disabled={!activeFolder}
+              className="px-4 py-2 rounded-lg flex items-center gap-2 font-medium transition-colors disabled:opacity-40"
+              style={{
+                backgroundColor: "var(--compliance-danger)10",
+                color: "var(--compliance-danger)",
+              }}
+            >
+              <Trash2 className="size-5" />
+              Delete Folder
             </button>
 
             <button
@@ -644,6 +821,14 @@ export function DocumentLibrary() {
             }}
           >
             <MenuItem
+              icon={<Pencil className="size-4" />}
+              label="Edit Details"
+              onClick={() => {
+                setDocToEdit(menu.doc);
+                setMenu(null);
+              }}
+            />
+            <MenuItem
               icon={<Download className="size-4" />}
               label="Download"
               onClick={() => {
@@ -692,6 +877,31 @@ export function DocumentLibrary() {
           sites={!isClient && !folderModal.parent ? siteOptions : undefined}
           onClose={() => setFolderModal(null)}
           onCreate={handleCreateFolder}
+        />
+      )}
+
+      {editFolderOpen && activeFolder && (
+        <EditFolderModal
+          folder={activeFolder}
+          folders={folders}
+          onClose={() => setEditFolderOpen(false)}
+          onSave={handleSaveFolder}
+        />
+      )}
+
+      {deleteFolderOpen && activeFolder && (
+        <ConfirmDeleteFolderModal
+          folderName={activeFolder.name}
+          onClose={() => setDeleteFolderOpen(false)}
+          onConfirm={handleDeleteFolder}
+        />
+      )}
+
+      {docToEdit && (
+        <EditDocumentModal
+          doc={docToEdit}
+          onClose={() => setDocToEdit(null)}
+          onSave={handleSaveDocument}
         />
       )}
 
@@ -781,6 +991,14 @@ interface FolderTreeProps {
   onSelect: (id: number) => void;
   level?: number;
   siteNameById?: Map<number, string>;
+  // drag & drop
+  draggingId?: number | null;
+  dropTarget?: number | "root" | null;
+  canDropOn?: (targetId: number | null) => boolean;
+  onDragStart?: (id: number) => void;
+  onDragEnd?: () => void;
+  onDropTarget?: (target: number | "root" | null) => void;
+  onDropOn?: (targetId: number | null) => void;
 }
 
 function FolderTree({
@@ -791,9 +1009,18 @@ function FolderTree({
   onSelect,
   level = 0,
   siteNameById,
+  draggingId,
+  dropTarget,
+  canDropOn,
+  onDragStart,
+  onDragEnd,
+  onDropTarget,
+  onDropOn,
 }: FolderTreeProps) {
   const isExpanded = expandedFolders.includes(node.id);
   const isActive = activeFolder === node.id;
+  const isDropTarget = dropTarget === node.id;
+  const isDragging = draggingId === node.id;
   const hasChildren = node.children.length > 0;
 
   const handleClick = () => {
@@ -806,10 +1033,39 @@ function FolderTree({
       <button
         onClick={handleClick}
         className="w-full flex items-center gap-2 px-3 py-2 rounded-lg transition-colors text-sm"
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", String(node.id));
+          onDragStart?.(node.id);
+        }}
+        onDragEnd={() => onDragEnd?.()}
+        onDragOver={(e) => {
+          if (canDropOn?.(node.id)) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "move";
+            if (!isDropTarget) onDropTarget?.(node.id);
+          }
+        }}
+        onDragLeave={() => {
+          if (isDropTarget) onDropTarget?.(null);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          onDropOn?.(node.id);
+        }}
         style={{
           paddingLeft: `${level * 0.75 + 0.75}rem`,
-          backgroundColor: isActive ? "var(--brand-blue)10" : "transparent",
+          backgroundColor: isDropTarget
+            ? "var(--brand-blue)25"
+            : isActive
+              ? "var(--brand-blue)10"
+              : "transparent",
           color: isActive ? "var(--brand-blue)" : "var(--grey-700)",
+          outline: isDropTarget ? "2px solid var(--brand-blue)" : "none",
+          opacity: isDragging ? 0.5 : 1,
+          cursor: "grab",
         }}
         onMouseEnter={(e) => {
           if (!isActive)
@@ -886,6 +1142,13 @@ function FolderTree({
               onSelect={onSelect}
               level={level + 1}
               siteNameById={siteNameById}
+              draggingId={draggingId}
+              dropTarget={dropTarget}
+              canDropOn={canDropOn}
+              onDragStart={onDragStart}
+              onDragEnd={onDragEnd}
+              onDropTarget={onDropTarget}
+              onDropOn={onDropOn}
             />
           ))}
         </div>

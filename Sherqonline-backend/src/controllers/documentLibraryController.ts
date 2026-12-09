@@ -6,6 +6,9 @@ import {
   getFolderById,
   createFolder,
   updateFolder,
+  deleteFolder,
+  getDeletedFolders,
+  restoreFolder,
   getFolderTreeForZip,
   getDocumentsByFolder,
   getDocumentById,
@@ -32,6 +35,11 @@ import { resolveSite } from "../models/siteResolver";
 import { siteIdsFor } from "../middleware/siteScope";
 
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+// The logged-in user's id (set by authenticate). Used only to record
+// deleted_by; it is NOT a permission check.
+const currentUserId = (req: Request): number | null =>
+  ((req as any).user as { id?: number } | undefined)?.id ?? null;
 
 function optionalDate(value: unknown): string | null {
   if (typeof value !== "string" || value.trim() === "") return null;
@@ -173,6 +181,57 @@ export const editFolder = async (req: Request, res: Response) => {
     res
       .status(error.status ?? 500)
       .json({ message: error.message || "Failed to update folder" });
+  }
+};
+
+/**
+ * DELETE /folders/:id
+ * Moves the folder, its subfolders and their documents to the recycle bin.
+ * Nothing is destroyed; RSS staff can restore it from there.
+ * Folder scope is already checked by the ":id" param in the router.
+ */
+export const removeFolder = async (req: Request, res: Response) => {
+  try {
+    const deleted = await deleteFolder(Number(req.params.id), currentUserId(req));
+    if (!deleted) return res.status(404).json({ message: "Folder not found" });
+    res.json({ id: deleted.id });
+  } catch (error: any) {
+    if (!error.status) console.error("Failed to delete folder:", error);
+    res
+      .status(error.status ?? 500)
+      .json({ message: error.message || "Failed to delete folder" });
+  }
+};
+
+/** GET /folders/archived  (RSS staff only) */
+export const listDeletedFolders = async (_req: Request, res: Response) => {
+  try {
+    res.json(await getDeletedFolders());
+  } catch (error: any) {
+    console.error("Failed to fetch deleted folders:", error);
+    res.status(500).json({ message: "Failed to fetch deleted folders" });
+  }
+};
+
+/** PATCH /folders/:id/restore  (RSS staff only) */
+export const restoreFolderController = async (req: Request, res: Response) => {
+  try {
+    const restored = await restoreFolder(Number(req.params.id));
+    if (!restored) {
+      return res.status(404).json({ message: "Deleted folder not found" });
+    }
+    res.json({ id: restored.id });
+  } catch (error: any) {
+    if (error.code === "23505") {
+      return res.status(409).json({
+        message:
+          "A folder with that name already exists in the same place. Rename that folder first, then restore this one.",
+      });
+    }
+    if (!error.status) console.error("Failed to restore folder:", error);
+    res
+      .status(error.status ?? 500)
+      .json({ message: error.message || "Failed to restore folder" });
   }
 };
 
@@ -505,7 +564,9 @@ export const restoreDocumentController = async (
     }
     res.json({ id: restored.id });
   } catch (error: any) {
-    console.error("Failed to restore document:", error);
-    res.status(500).json({ message: "Failed to restore document" });
+    if (!error.status) console.error("Failed to restore document:", error);
+    res
+      .status(error.status ?? 500)
+      .json({ message: error.message || "Failed to restore document" });
   }
 };

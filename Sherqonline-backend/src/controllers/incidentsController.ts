@@ -6,7 +6,9 @@ import {
   getIncidentRecordById,
   updateIncidentRecord,
   updateIncidentStatus,
-  deleteIncidentRecord,
+  softDeleteIncidentRecord,
+  getArchivedIncidentRecords,
+  restoreIncidentRecord,
   IncidentRecordInput,
 } from "../models/incidentRecords";
 
@@ -458,33 +460,50 @@ export const updateIncidentStatusController = async (
   }
 };
 
+const currentUserId = (req: Request): number | null =>
+  ((req as any).user as { id?: number } | undefined)?.id ?? null;
+
 export const deleteIncidentRecordController = async (
   req: Request,
   res: Response,
 ): Promise<void> => {
   try {
-    const id = Number(req.params.id);
-    const evidenceRows = await getEvidenceForRecord(id);
-
-    const deleted = await deleteIncidentRecord(id);
-
+    const deleted = await softDeleteIncidentRecord(
+      Number(req.params.id),
+      currentUserId(req),
+    );
     if (!deleted) {
       res.status(404).json({ message: "Record not found" });
       return;
     }
+    res.json({ message: "Record moved to the recycle bin", id: deleted.id });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+};
 
-    // Clean up evidence blobs so nothing gets orphaned in Blob
-    // Storage once the DB rows referencing them are gone (evidence
-    // and first_aid_entries rows themselves cascade-delete via FK).
-    for (const file of evidenceRows) {
-      try {
-        await deleteIncidentEvidence(file.file_blob_name);
-      } catch (cleanupError) {
-        console.error("Failed to clean up Azure blob:", cleanupError);
-      }
+export const listArchivedIncidentRecords = async (
+  _req: Request,
+  res: Response,
+) => {
+  try {
+    res.json(await getArchivedIncidentRecords());
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+};
+
+export const restoreIncidentRecordController = async (
+  req: Request,
+  res: Response,
+) => {
+  try {
+    const restored = await restoreIncidentRecord(Number(req.params.id));
+    if (!restored) {
+      res.status(404).json({ message: "Deleted record not found" });
+      return;
     }
-
-    res.json({ message: "Record permanently deleted", id: deleted.id });
+    res.json({ message: "Record restored", id: restored.id });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

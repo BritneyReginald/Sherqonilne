@@ -100,6 +100,31 @@ export const updateFolder = (
     body: JSON.stringify(data),
   });
 
+// Moves the folder (with its subfolders and documents) to the Recycle Bin.
+export const deleteFolder = (folderId: number) =>
+  request<{ id: number }>(`${BASE}/folders/${folderId}`, {
+    method: "DELETE",
+  });
+
+export interface ApiDeletedFolder {
+  id: number;
+  name: string;
+  site_id: number | null;
+  deleted_at: string;
+  /** Where the folder used to live (null = it was a top-level folder) */
+  parent_path: string | null;
+  subfolder_count: number;
+  document_count: number;
+}
+
+export const fetchDeletedFolders = () =>
+  request<ApiDeletedFolder[]>(`${BASE}/folders/archived`);
+
+export const restoreFolder = (folderId: number) =>
+  request<{ id: number }>(`${BASE}/folders/${folderId}/restore`, {
+    method: "PATCH",
+  });
+
 export const fetchDocuments = (folderId: number) =>
   request<ApiDocument[]>(`${BASE}/folders/${folderId}/documents`);
 

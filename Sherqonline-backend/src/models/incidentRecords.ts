@@ -145,7 +145,8 @@ export async function getIncidentRecords(filters: {
   /** undefined = all sites (staff); array = only these sites */
   siteIds?: number[];
 }) {
-  const conditions: string[] = [];
+  // Records in the recycle bin are never listed.
+  const conditions: string[] = ["r.deleted_at IS NULL"];
   const values: any[] = [];
 
   if (filters.siteIds) {
@@ -168,10 +169,8 @@ export async function getIncidentRecords(filters: {
     conditions.push(`r.site = $${values.length}`);
   }
 
-  const whereClause = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
-
   const result = await pool.query(
-    `${SELECT_BASE} ${whereClause} ORDER BY r.created_at DESC`,
+    `${SELECT_BASE} WHERE ${conditions.join(" AND ")} ORDER BY r.created_at DESC`,
     values,
   );
 
@@ -179,7 +178,10 @@ export async function getIncidentRecords(filters: {
 }
 
 export async function getIncidentRecordById(id: number) {
-  const result = await pool.query(`${SELECT_BASE} WHERE r.id = $1`, [id]);
+  const result = await pool.query(
+    `${SELECT_BASE} WHERE r.id = $1 AND r.deleted_at IS NULL`,
+    [id],
+  );
   return result.rows[0] || null;
 }
 
@@ -202,7 +204,8 @@ export async function updateIncidentRecord(id: number, data: Partial<IncidentRec
   values.push(id);
 
   await pool.query(
-    `UPDATE incident_records SET ${fields.join(", ")} WHERE id = $${values.length}`,
+    `UPDATE incident_records SET ${fields.join(", ")}
+      WHERE id = $${values.length} AND deleted_at IS NULL`,
     values,
   );
 
@@ -214,16 +217,49 @@ export async function updateIncidentStatus(
   status: "Created" | "Under Investigation" | "Complete",
 ) {
   await pool.query(
-    `UPDATE incident_records SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+    `UPDATE incident_records SET status = $1, updated_at = CURRENT_TIMESTAMP
+      WHERE id = $2 AND deleted_at IS NULL`,
     [status, id],
   );
 
   return getIncidentRecordById(id);
 }
 
-export async function deleteIncidentRecord(id: number) {
+/**
+ * Moves an incident / NCR / injury record to the recycle bin. The row, its
+ * investigation, first-aid entries and evidence files are all kept, so a
+ * restore brings back the complete record.
+ */
+export async function softDeleteIncidentRecord(
+  id: number,
+  userId: number | null,
+) {
   const result = await pool.query(
-    `DELETE FROM incident_records WHERE id = $1 RETURNING id`,
+    `UPDATE incident_records
+        SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
+      WHERE id = $1 AND deleted_at IS NULL
+      RETURNING id`,
+    [id, userId],
+  );
+  return result.rows[0] || null;
+}
+
+export async function getArchivedIncidentRecords() {
+  const result = await pool.query(
+    `SELECT id, type, title, category, description, site, deleted_at
+       FROM incident_records
+      WHERE deleted_at IS NOT NULL
+      ORDER BY deleted_at DESC`,
+  );
+  return result.rows;
+}
+
+export async function restoreIncidentRecord(id: number) {
+  const result = await pool.query(
+    `UPDATE incident_records
+        SET deleted_at = NULL, deleted_by = NULL, updated_at = NOW()
+      WHERE id = $1 AND deleted_at IS NOT NULL
+      RETURNING id`,
     [id],
   );
   return result.rows[0] || null;

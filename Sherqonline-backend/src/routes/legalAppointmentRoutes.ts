@@ -41,10 +41,11 @@ router.param(
   ),
 );
 
-// Read
+// Read. "/archived" (recycle bin, RSS only) MUST be registered before
+// "/:id", otherwise "archived" is matched as an id.
+router.get("/archived", authorize("rss_staff"), listArchivedLegalAppointments);
 router.get("/", getAllLegalAppointments);
 router.get("/:id", getLegalAppointment);
-router.get("/archived", authorize("rss_staff"), listArchivedLegalAppointments); // above "/:id"
 
 // Create: employee must be on the caller's site, and the site is forced.
 router.post(

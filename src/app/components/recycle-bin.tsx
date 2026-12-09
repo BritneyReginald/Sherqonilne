@@ -3,6 +3,7 @@ import {
   Trash2,
   RotateCcw,
   FileText,
+  Folder,
   Users,
   Search,
   Clock,
@@ -10,20 +11,50 @@ import {
   Loader2,
   Heart,
   ShieldCheck,
+  GraduationCap,
+  Scale,
+  AlertTriangle,
+  AlertCircle,
 } from "lucide-react";
 
 import { useRecycleBin } from "../contexts/recycle-bin-context";
+import { useAuth } from "../contexts/auth-context";
 import {
-  ApiArchivedDocument,
   fetchArchivedDocuments,
+  fetchDeletedFolders,
   restoreDocument,
+  restoreFolder,
 } from "../../api/documentLibrary";
 
 const API_URL = import.meta.env.VITE_API_URL || "http://localhost:3000";
 const RETENTION_DAYS = 30;
 
-type Filter = "all" | "documents" | "medicals" | "ppe" | "workforce";
-type Source = "document" | "local" | "medical" | "ppe";
+/**
+ * Base paths of each module's router. Each one must expose
+ *   GET  <path>/archived          (RSS staff)
+ *   POST <path>/:id/restore       (RSS staff)
+ * >>> Check these against your app.use("/...", router) lines. <<<
+ */
+const PATHS = {
+  medical: "/medicals",
+  ppe: "/ppe/transactions",
+  training: "/training-records",
+  legal: "/legal-appointments",
+  risk: "/risk-assessments",
+  incident: "/api/incidents",
+} as const;
+
+type ServerSource =
+  | "document"
+  | "folder"
+  | "medical"
+  | "ppe"
+  | "training"
+  | "legal"
+  | "risk"
+  | "incident";
+type Source = ServerSource | "local";
+type Filter = "all" | Source;
 
 interface BinRow {
   key: string;
@@ -33,7 +64,7 @@ interface BinRow {
   kind: string;
   subtitle: string;
   deletedAt: string;
-  /** Days left before permanent deletion (medical + PPE only). */
+  /** Days left before permanent deletion (PPE only). */
   daysLeft?: number;
 }
 
@@ -42,6 +73,12 @@ const EXAM_TYPE_LABELS: Record<string, string> = {
   periodic: "Periodic (Annual)",
   exit: "Exit",
   "return-to-work": "Return to Work",
+};
+
+const INCIDENT_TYPE_LABELS: Record<string, string> = {
+  incident: "Incident",
+  ncr: "NCR",
+  injury: "Injury",
 };
 
 const formatDateTime = (iso: string) =>
@@ -68,6 +105,10 @@ const initials = (name: string) =>
     .map((n) => n[0]?.toUpperCase())
     .join("");
 
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const join = (...parts: (string | null | undefined | false)[]) =>
+  parts.filter(Boolean).join(" · ");
+
 const daysLeftFrom = (deletedAt: string) => {
   const elapsed = (Date.now() - new Date(deletedAt).getTime()) / 86_400_000;
   return Math.max(0, Math.ceil(RETENTION_DAYS - elapsed));
@@ -83,12 +124,127 @@ function authHeaders(): Record<string, string> {
   }
 }
 
+async function getJson(path: string, failMessage: string) {
+  const res = await fetch(`${API_URL}${path}`, { headers: authHeaders() });
+  if (!res.ok) throw new Error(failMessage);
+  return res.json();
+}
+
+async function postRestore(path: string, failMessage: string) {
+  const res = await fetch(`${API_URL}${path}`, {
+    method: "POST",
+    headers: authHeaders(),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.error || body.message || failMessage);
+  }
+}
+
+/** How each kind of server item becomes a row in the bin. */
+const MAPPERS: Record<ServerSource, (r: any) => Omit<BinRow, "key" | "source">> =
+  {
+    document: (d) => ({
+      id: d.id,
+      name: d.name,
+      kind: "Document",
+      subtitle: `${d.folder_path ?? "Unknown folder"} · Rev ${d.current_version}`,
+      deletedAt: d.archived_at,
+    }),
+    folder: (f) => ({
+      id: f.id,
+      name: f.name,
+      kind: "Folder",
+      subtitle: `${f.parent_path ?? "Top level"} · ${plural(f.subfolder_count, "subfolder")} · ${plural(f.document_count, "document")}`,
+      deletedAt: f.deleted_at,
+    }),
+    medical: (m) => ({
+      id: m.id,
+      name: m.employee_name,
+      kind: "Medical",
+      subtitle: `${EXAM_TYPE_LABELS[m.exam_type] ?? m.exam_type} exam · ${formatDate(m.exam_date)}`,
+      deletedAt: m.deleted_at,
+    }),
+    ppe: (p) => ({
+      id: p.id,
+      name: p.employee_name,
+      kind: "PPE",
+      subtitle: `${p.ppe_item_name} · issued ${formatDate(p.issue_date)}`,
+      deletedAt: p.deleted_at,
+      daysLeft: daysLeftFrom(p.deleted_at),
+    }),
+    training: (t) => ({
+      id: t.id,
+      name: t.employee_name,
+      kind: "Training",
+      subtitle: join(t.certificate_name, t.provider, t.site_location),
+      deletedAt: t.deleted_at,
+    }),
+    legal: (a) => ({
+      id: a.id,
+      name: a.employee_name,
+      kind: "Legal Appointment",
+      subtitle: join(a.appointment_type, a.site_name),
+      deletedAt: a.deleted_at,
+    }),
+    risk: (r) => ({
+      id: r.id,
+      name: r.assessment_name || "Untitled assessment",
+      kind: "Risk Assessment",
+      subtitle: join(r.reference_no, r.linked_site),
+      deletedAt: r.deleted_at,
+    }),
+    incident: (i) => ({
+      id: i.id,
+      name: i.title || `Untitled ${INCIDENT_TYPE_LABELS[i.type] ?? "record"}`,
+      kind: INCIDENT_TYPE_LABELS[i.type] ?? "Incident",
+      subtitle: join(i.category || i.description, i.site),
+      deletedAt: i.deleted_at,
+    }),
+  };
+
+const RESTORE_URL: Partial<Record<ServerSource, (id: string | number) => string>> =
+  {
+    medical: (id) => `${PATHS.medical}/${id}/restore`,
+    ppe: (id) => `${PATHS.ppe}/${id}/restore`,
+    training: (id) => `${PATHS.training}/${id}/restore`,
+    legal: (id) => `${PATHS.legal}/${id}/restore`,
+    risk: (id) => `${PATHS.risk}/${id}/restore`,
+    incident: (id) => `${PATHS.incident}/${id}/restore`,
+  };
+
+const TABS: { id: Filter; label: string; icon: any }[] = [
+  { id: "all", label: "All", icon: Trash2 },
+  { id: "document", label: "Documents", icon: FileText },
+  { id: "folder", label: "Folders", icon: Folder },
+  { id: "medical", label: "Medicals", icon: Heart },
+  { id: "ppe", label: "PPE", icon: ShieldCheck },
+  { id: "training", label: "Training", icon: GraduationCap },
+  { id: "legal", label: "Legal Appointments", icon: Scale },
+  { id: "risk", label: "Risk Assessments", icon: AlertTriangle },
+  { id: "incident", label: "Incidents", icon: AlertCircle },
+  { id: "local", label: "Workforce", icon: Users },
+];
+
+const emptyArchive = (): Record<ServerSource, any[]> => ({
+  document: [],
+  folder: [],
+  medical: [],
+  ppe: [],
+  training: [],
+  legal: [],
+  risk: [],
+  incident: [],
+});
+
 export function RecycleBin() {
   const { items: localItems, restoreItem } = useRecycleBin();
+  const { user } = useAuth();
+  // The server-side bins are RSS-only (clients get a 403), so clients
+  // are not sent to fetch them.
+  const isStaff = user?.role === "rss_staff";
 
-  const [archivedDocs, setArchivedDocs] = useState<ApiArchivedDocument[]>([]);
-  const [archivedMedicals, setArchivedMedicals] = useState<any[]>([]);
-  const [archivedPPE, setArchivedPPE] = useState<any[]>([]);
+  const [archived, setArchived] = useState(emptyArchive);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -97,80 +253,79 @@ export function RecycleBin() {
   const [search, setSearch] = useState("");
 
   useEffect(() => {
-    (async () => {
-      const [docs, medicals, ppe] = await Promise.allSettled([
-        fetchArchivedDocuments(),
-        fetch(`${API_URL}/medicals/archived`, { headers: authHeaders() }).then(
-          (r) => {
-            if (!r.ok)
-              throw new Error("Failed to load deleted medical records");
-            return r.json();
-          },
-        ),
-        fetch(`${API_URL}/ppe/transactions/archived`, {
-          headers: authHeaders(),
-        }).then((r) => {
-          if (!r.ok) throw new Error("Failed to load deleted PPE records");
-          return r.json();
-        }),
-      ]);
+    if (!user) return;
+    if (!isStaff) {
+      setLoading(false);
+      return;
+    }
 
+    (async () => {
+      const loaders: [ServerSource, Promise<any[]>, string][] = [
+        ["document", fetchArchivedDocuments(), "Failed to load archived documents"],
+        ["folder", fetchDeletedFolders(), "Failed to load deleted folders"],
+        [
+          "medical",
+          getJson(`${PATHS.medical}/archived`, "Failed to load deleted medical records"),
+          "Failed to load deleted medical records",
+        ],
+        [
+          "ppe",
+          getJson(`${PATHS.ppe}/archived`, "Failed to load deleted PPE records"),
+          "Failed to load deleted PPE records",
+        ],
+        [
+          "training",
+          getJson(`${PATHS.training}/archived`, "Failed to load deleted training records"),
+          "Failed to load deleted training records",
+        ],
+        [
+          "legal",
+          getJson(`${PATHS.legal}/archived`, "Failed to load deleted legal appointments"),
+          "Failed to load deleted legal appointments",
+        ],
+        [
+          "risk",
+          getJson(`${PATHS.risk}/archived`, "Failed to load deleted risk assessments"),
+          "Failed to load deleted risk assessments",
+        ],
+        [
+          "incident",
+          getJson(`${PATHS.incident}/archived`, "Failed to load deleted incident records"),
+          "Failed to load deleted incident records",
+        ],
+      ];
+
+      const results = await Promise.allSettled(loaders.map(([, p]) => p));
+      const next = emptyArchive();
       const problems: string[] = [];
 
-      if (docs.status === "fulfilled") setArchivedDocs(docs.value);
-      else
-        problems.push(
-          docs.reason?.message || "Failed to load archived documents",
-        );
+      results.forEach((r, i) => {
+        const [source, , failMessage] = loaders[i];
+        if (r.status === "fulfilled" && Array.isArray(r.value)) {
+          next[source] = r.value;
+        } else {
+          problems.push(
+            (r.status === "rejected" && r.reason?.message) || failMessage,
+          );
+        }
+      });
 
-      if (medicals.status === "fulfilled") setArchivedMedicals(medicals.value);
-      else
-        problems.push(
-          medicals.reason?.message || "Failed to load deleted medical records",
-        );
-
-      if (ppe.status === "fulfilled") setArchivedPPE(ppe.value);
-      else
-        problems.push(
-          ppe.reason?.message || "Failed to load deleted PPE records",
-        );
-
+      setArchived(next);
       if (problems.length) setError(problems.join(" · "));
       setLoading(false);
     })();
-  }, []);
+  }, [user, isStaff]);
 
   const rows: BinRow[] = useMemo(() => {
-    const docRows: BinRow[] = archivedDocs.map((d) => ({
-      key: `doc-${d.id}`,
-      source: "document",
-      id: d.id,
-      name: d.name,
-      kind: "Document",
-      subtitle: `${d.folder_path ?? "Unknown folder"} · Rev ${d.current_version}`,
-      deletedAt: d.archived_at,
-    }));
-
-    const medicalRows: BinRow[] = archivedMedicals.map((m) => ({
-      key: `medical-${m.id}`,
-      source: "medical",
-      id: m.id,
-      name: m.employee_name,
-      kind: "Medical",
-      subtitle: `${EXAM_TYPE_LABELS[m.exam_type] ?? m.exam_type} exam · ${formatDate(m.exam_date)}`,
-      deletedAt: m.deleted_at,
-    }));
-
-    const ppeRows: BinRow[] = archivedPPE.map((p) => ({
-      key: `ppe-${p.id}`,
-      source: "ppe",
-      id: p.id,
-      name: p.employee_name,
-      kind: "PPE",
-      subtitle: `${p.ppe_item_name} · issued ${formatDate(p.issue_date)}`,
-      deletedAt: p.deleted_at,
-      daysLeft: daysLeftFrom(p.deleted_at),
-    }));
+    const serverRows: BinRow[] = (
+      Object.keys(MAPPERS) as ServerSource[]
+    ).flatMap((source) =>
+      archived[source].map((raw) => ({
+        key: `${source}-${raw.id}`,
+        source,
+        ...MAPPERS[source](raw),
+      })),
+    );
 
     const localRows: BinRow[] = localItems.map((i) => ({
       key: `local-${i.id}`,
@@ -184,32 +339,22 @@ export function RecycleBin() {
       deletedAt: i.deletedAt,
     }));
 
-    return [...docRows, ...medicalRows, ...ppeRows, ...localRows].sort(
+    return [...serverRows, ...localRows].sort(
       (a, b) =>
         new Date(b.deletedAt).getTime() - new Date(a.deletedAt).getTime(),
     );
-  }, [archivedDocs, archivedMedicals, archivedPPE, localItems]);
+  }, [archived, localItems]);
 
-  const counts = useMemo(
-    () => ({
-      all: rows.length,
-      documents: rows.filter((r) => r.source === "document").length,
-      medicals: rows.filter((r) => r.source === "medical").length,
-      ppe: rows.filter((r) => r.source === "ppe").length,
-      workforce: rows.filter((r) => r.source === "local").length,
-    }),
-    [rows],
-  );
-
-  const filterToSource: Record<Exclude<Filter, "all">, Source> = {
-    documents: "document",
-    medicals: "medical",
-    ppe: "ppe",
-    workforce: "local",
-  };
+  const counts = useMemo(() => {
+    const c: Record<string, number> = { all: rows.length };
+    rows.forEach((r) => {
+      c[r.source] = (c[r.source] ?? 0) + 1;
+    });
+    return c;
+  }, [rows]);
 
   const visible = rows.filter((r) => {
-    if (filter !== "all" && r.source !== filterToSource[filter]) return false;
+    if (filter !== "all" && r.source !== filter) return false;
     const q = search.trim().toLowerCase();
     return (
       !q ||
@@ -232,33 +377,24 @@ export function RecycleBin() {
     try {
       if (row.source === "document") {
         await restoreDocument(Number(row.id));
-        setArchivedDocs((prev) => prev.filter((d) => d.id !== row.id));
-        setNotice(
-          `“${row.name}” was restored to ${row.subtitle.split(" · ")[0]}.`,
-        );
-      } else if (row.source === "medical") {
-        const res = await fetch(`${API_URL}/medicals/${row.id}/restore`, {
-          method: "POST",
-          headers: authHeaders(),
-        });
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(body.error || "Failed to restore medical record");
-        }
-        setArchivedMedicals((prev) => prev.filter((m) => m.id !== row.id));
-        setNotice(`Medical record for “${row.name}” was restored.`);
-      } else if (row.source === "ppe") {
-        const res = await fetch(
-          `${API_URL}/ppe/transactions/${row.id}/restore`,
-          { method: "POST", headers: authHeaders() },
-        );
-        if (!res.ok) {
-          const body = await res.json().catch(() => ({}));
-          throw new Error(body.error || "Failed to restore PPE record");
-        }
-        setArchivedPPE((prev) => prev.filter((p) => p.id !== row.id));
-        setNotice(`PPE record for “${row.name}” was restored.`);
+      } else if (row.source === "folder") {
+        await restoreFolder(Number(row.id));
+      } else {
+        const url = RESTORE_URL[row.source]!(row.id);
+        await postRestore(url, `Failed to restore ${row.kind.toLowerCase()}`);
       }
+
+      setArchived((prev) => ({
+        ...prev,
+        [row.source]: prev[row.source as ServerSource].filter(
+          (x) => x.id !== row.id,
+        ),
+      }));
+      setNotice(
+        row.source === "folder"
+          ? `Folder “${row.name}” was restored with its subfolders and documents.`
+          : `${row.kind} “${row.name}” was restored.`,
+      );
     } catch (e: any) {
       setError(e.message || "Failed to restore item");
     } finally {
@@ -266,13 +402,13 @@ export function RecycleBin() {
     }
   };
 
-  const tabs: { id: Filter; label: string }[] = [
-    { id: "all", label: "All" },
-    { id: "documents", label: "Documents" },
-    { id: "medicals", label: "Medicals" },
-    { id: "ppe", label: "PPE" },
-    { id: "workforce", label: "Workforce" },
-  ];
+  const isIconRow = (s: Source) =>
+    s === "document" || s === "folder" || s === "risk" || s === "incident";
+
+  const rowIcon = (s: Source) => {
+    const Icon = TABS.find((t) => t.id === s)?.icon ?? FileText;
+    return <Icon className="size-5" style={{ color: "var(--brand-blue)" }} />;
+  };
 
   return (
     <div
@@ -294,23 +430,31 @@ export function RecycleBin() {
             </h1>
             <p className="text-sm mt-1" style={{ color: "var(--grey-500)" }}>
               Deleted PPE records are permanently removed after {RETENTION_DAYS}{" "}
-              days. Medical records and documents are kept indefinitely. Restore
-              anything you need.
+              days. Everything else is kept indefinitely. Restore anything you
+              need.
             </p>
           </div>
         </div>
 
+        {!isStaff && user && (
+          <div
+            className="mb-4 px-4 py-3 rounded-lg border-l-4 text-sm"
+            style={{
+              backgroundColor: "var(--brand-blue)10",
+              borderColor: "var(--brand-blue)",
+              color: "var(--grey-900)",
+            }}
+          >
+            Items you delete are kept safely. RSS staff can restore them if you
+            need something back.
+          </div>
+        )}
+
         {/* Summary cards */}
         <div className="grid grid-cols-2 sm:grid-cols-5 gap-4 mb-6">
-          {[
-            { label: "Total items", value: counts.all, icon: Trash2 },
-            { label: "Documents", value: counts.documents, icon: FileText },
-            { label: "Medicals", value: counts.medicals, icon: Heart },
-            { label: "PPE", value: counts.ppe, icon: ShieldCheck },
-            { label: "Workforce", value: counts.workforce, icon: Users },
-          ].map(({ label, value, icon: Icon }) => (
+          {TABS.map(({ id, label, icon: Icon }) => (
             <div
-              key={label}
+              key={id}
               className="rounded-lg border p-4 flex items-center gap-4"
               style={{
                 backgroundColor: "white",
@@ -323,15 +467,18 @@ export function RecycleBin() {
               >
                 <Icon className="size-5" style={{ color: "var(--grey-600)" }} />
               </div>
-              <div>
+              <div className="min-w-0">
                 <p
                   className="text-2xl font-medium"
                   style={{ color: "var(--grey-900)" }}
                 >
-                  {value}
+                  {counts[id] ?? 0}
                 </p>
-                <p className="text-xs" style={{ color: "var(--grey-500)" }}>
-                  {label}
+                <p
+                  className="text-xs truncate"
+                  style={{ color: "var(--grey-500)" }}
+                >
+                  {id === "all" ? "Total items" : label}
                 </p>
               </div>
             </div>
@@ -344,7 +491,7 @@ export function RecycleBin() {
           style={{ backgroundColor: "white", borderColor: "var(--grey-200)" }}
         >
           <div className="flex items-center gap-1 flex-wrap">
-            {tabs.map((t) => {
+            {TABS.map((t) => {
               const active = filter === t.id;
               return (
                 <button
@@ -360,7 +507,7 @@ export function RecycleBin() {
                 >
                   {t.label}
                   <span className="ml-1.5 text-xs opacity-70">
-                    {counts[t.id]}
+                    {counts[t.id] ?? 0}
                   </span>
                 </button>
               );
@@ -440,7 +587,7 @@ export function RecycleBin() {
             </p>
             <p className="text-sm mt-1" style={{ color: "var(--grey-500)" }}>
               {rows.length === 0
-                ? "Deleted documents, medical records, PPE records and deactivated employees will show up here."
+                ? "Deleted records, documents and folders will show up here."
                 : "Try a different tab or search term."}
             </p>
           </div>
@@ -461,15 +608,12 @@ export function RecycleBin() {
                   }}
                 >
                   <div className="flex items-center gap-4 min-w-0">
-                    {row.source === "document" ? (
+                    {isIconRow(row.source) ? (
                       <div
                         className="size-10 rounded-lg flex items-center justify-center flex-shrink-0"
                         style={{ backgroundColor: "var(--brand-blue)10" }}
                       >
-                        <FileText
-                          className="size-5"
-                          style={{ color: "var(--brand-blue)" }}
-                        />
+                        {rowIcon(row.source)}
                       </div>
                     ) : (
                       <div

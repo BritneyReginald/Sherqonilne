@@ -3,9 +3,9 @@ import { PageLayout } from "../components/page-layout";
 import {
   calculateRiskScore,
   calculateRiskRating,
-  getRiskRatingColor,
   RiskRating,
 } from "../utils/risk-utils";
+import { riskRatingColor } from "../utils/risk-colors";
 import { Plus, Trash2 } from "lucide-react";
 
 /* ---------------- TYPES ---------------- */
@@ -410,17 +410,13 @@ export function RiskAssessmentBeforeControls({
                 />
               </div>
 
-              {/* Rating */}
+              {/* Rating — same colours as the Methodology page */}
               <div>
                 <label className="font-semibold block mb-1 text-gray-900">
                   Risk Rating
                 </label>
                 <div
-                  className={`p-3 rounded font-semibold text-center ${
-                    rating
-                      ? getRiskRatingColor(rating)
-                      : "bg-gray-200 text-gray-700"
-                  }`}
+                  className={`p-3 rounded font-semibold text-center ${riskRatingColor(rating)}`}
                 >
                   {rating || "Not calculated"}
                 </div>

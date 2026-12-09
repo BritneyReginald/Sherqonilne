@@ -8,7 +8,9 @@ exports.getIncidentRecords = getIncidentRecords;
 exports.getIncidentRecordById = getIncidentRecordById;
 exports.updateIncidentRecord = updateIncidentRecord;
 exports.updateIncidentStatus = updateIncidentStatus;
-exports.deleteIncidentRecord = deleteIncidentRecord;
+exports.softDeleteIncidentRecord = softDeleteIncidentRecord;
+exports.getArchivedIncidentRecords = getArchivedIncidentRecords;
+exports.restoreIncidentRecord = restoreIncidentRecord;
 const db_1 = __importDefault(require("../config/db"));
 // Live-joins employees for current name/work ID/site, same approach
 // as medical_records/appointments. LEFT JOIN because employee_id is
@@ -110,7 +112,8 @@ async function createIncidentRecord(data) {
     return getIncidentRecordById(result.rows[0].id);
 }
 async function getIncidentRecords(filters) {
-    const conditions = [];
+    // Records in the recycle bin are never listed.
+    const conditions = ["r.deleted_at IS NULL"];
     const values = [];
     if (filters.siteIds) {
         values.push(filters.siteIds);
@@ -128,12 +131,11 @@ async function getIncidentRecords(filters) {
         values.push(filters.siteLocation);
         conditions.push(`r.site = $${values.length}`);
     }
-    const whereClause = conditions.length ? `WHERE ${conditions.join(" AND ")}` : "";
-    const result = await db_1.default.query(`${SELECT_BASE} ${whereClause} ORDER BY r.created_at DESC`, values);
+    const result = await db_1.default.query(`${SELECT_BASE} WHERE ${conditions.join(" AND ")} ORDER BY r.created_at DESC`, values);
     return result.rows;
 }
 async function getIncidentRecordById(id) {
-    const result = await db_1.default.query(`${SELECT_BASE} WHERE r.id = $1`, [id]);
+    const result = await db_1.default.query(`${SELECT_BASE} WHERE r.id = $1 AND r.deleted_at IS NULL`, [id]);
     return result.rows[0] || null;
 }
 async function updateIncidentRecord(id, data) {
@@ -150,14 +152,38 @@ async function updateIncidentRecord(id, data) {
     }
     fields.push(`updated_at = CURRENT_TIMESTAMP`);
     values.push(id);
-    await db_1.default.query(`UPDATE incident_records SET ${fields.join(", ")} WHERE id = $${values.length}`, values);
+    await db_1.default.query(`UPDATE incident_records SET ${fields.join(", ")}
+      WHERE id = $${values.length} AND deleted_at IS NULL`, values);
     return getIncidentRecordById(id);
 }
 async function updateIncidentStatus(id, status) {
-    await db_1.default.query(`UPDATE incident_records SET status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`, [status, id]);
+    await db_1.default.query(`UPDATE incident_records SET status = $1, updated_at = CURRENT_TIMESTAMP
+      WHERE id = $2 AND deleted_at IS NULL`, [status, id]);
     return getIncidentRecordById(id);
 }
-async function deleteIncidentRecord(id) {
-    const result = await db_1.default.query(`DELETE FROM incident_records WHERE id = $1 RETURNING id`, [id]);
+/**
+ * Moves an incident / NCR / injury record to the recycle bin. The row, its
+ * investigation, first-aid entries and evidence files are all kept, so a
+ * restore brings back the complete record.
+ */
+async function softDeleteIncidentRecord(id, userId) {
+    const result = await db_1.default.query(`UPDATE incident_records
+        SET deleted_at = NOW(), deleted_by = $2, updated_at = NOW()
+      WHERE id = $1 AND deleted_at IS NULL
+      RETURNING id`, [id, userId]);
+    return result.rows[0] || null;
+}
+async function getArchivedIncidentRecords() {
+    const result = await db_1.default.query(`SELECT id, type, title, category, description, site, deleted_at
+       FROM incident_records
+      WHERE deleted_at IS NOT NULL
+      ORDER BY deleted_at DESC`);
+    return result.rows;
+}
+async function restoreIncidentRecord(id) {
+    const result = await db_1.default.query(`UPDATE incident_records
+        SET deleted_at = NULL, deleted_by = NULL, updated_at = NOW()
+      WHERE id = $1 AND deleted_at IS NOT NULL
+      RETURNING id`, [id]);
     return result.rows[0] || null;
 }

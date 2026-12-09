@@ -1094,12 +1094,30 @@ CREATE INDEX IF NOT EXISTS idx_training_records_expiry_date
       CREATE INDEX IF NOT EXISTS idx_document_folders_site_id
         ON document_folders(site_id);
     `);
-        // Names are unique per site (replaces the old global index)
+        // Soft delete (Recycle Bin) + names are unique per site among LIVE folders only
         await client.query(`
-      DROP INDEX IF EXISTS uniq_document_folder_name;
-      CREATE UNIQUE INDEX IF NOT EXISTS uniq_document_folder_name_site
-        ON document_folders (COALESCE(site_id, 0), COALESCE(parent_id, 0), LOWER(name));
-    `);
+  ALTER TABLE document_folders
+    ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP,
+    ADD COLUMN IF NOT EXISTS deleted_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+  CREATE INDEX IF NOT EXISTS idx_document_folders_deleted_at
+    ON document_folders(deleted_at);
+
+  DROP INDEX IF EXISTS uniq_document_folder_name;
+  DROP INDEX IF EXISTS uniq_document_folder_name_site;
+  CREATE UNIQUE INDEX IF NOT EXISTS uniq_document_folder_name_site_active
+    ON document_folders (COALESCE(site_id, 0), COALESCE(parent_id, 0), LOWER(name))
+    WHERE deleted_at IS NULL;
+`);
+        await client.query(`
+  ALTER TABLE risk_assessments
+    ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP,
+    ADD COLUMN IF NOT EXISTS deleted_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+  ALTER TABLE incident_records
+    ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMP,
+    ADD COLUMN IF NOT EXISTS deleted_by INTEGER REFERENCES users(id) ON DELETE SET NULL;
+  CREATE INDEX IF NOT EXISTS idx_risk_assessments_deleted_at ON risk_assessments(deleted_at);
+  CREATE INDEX IF NOT EXISTS idx_incident_records_deleted_at ON incident_records(deleted_at);
+`);
         await client.query(`
       CREATE TABLE IF NOT EXISTS documents (
         id SERIAL PRIMARY KEY,

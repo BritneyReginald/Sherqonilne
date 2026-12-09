@@ -43,13 +43,14 @@ export const getFolders = async (siteIds?: number[]) => {
     ? await pool.query(
         `SELECT id, name, parent_id, site_id
            FROM document_folders
-          WHERE site_id = ANY($1::int[])
+          WHERE site_id = ANY($1::int[]) AND deleted_at IS NULL
           ORDER BY LOWER(name)`,
         [siteIds],
       )
     : await pool.query(
         `SELECT id, name, parent_id, site_id
            FROM document_folders
+          WHERE deleted_at IS NULL
           ORDER BY LOWER(name)`,
       );
   return result.rows;
@@ -57,7 +58,9 @@ export const getFolders = async (siteIds?: number[]) => {
 
 export const getFolderById = async (id: number) => {
   const result = await pool.query(
-    `SELECT id, name, parent_id, site_id FROM document_folders WHERE id = $1`,
+    `SELECT id, name, parent_id, site_id
+       FROM document_folders
+      WHERE id = $1 AND deleted_at IS NULL`,
     [id],
   );
   return result.rows[0];
@@ -75,6 +78,150 @@ export const createFolder = async (
     [name, parentId, siteId],
   );
   return result.rows[0];
+};
+
+/**
+ * Moves a folder to the recycle bin. The folder, every subfolder inside it
+ * and (because they live in those folders) every document are hidden, but
+ * nothing is destroyed. Everything deleted together gets the same deleted_at
+ * so a restore brings back exactly that set, and nothing that was deleted
+ * separately earlier.
+ *
+ * Returns null if the folder doesn't exist or is already in the bin.
+ */
+export const deleteFolder = async (id: number, userId: number | null) => {
+  const result = await pool.query(
+    `
+    WITH RECURSIVE sub AS (
+      SELECT id FROM document_folders WHERE id = $1 AND deleted_at IS NULL
+      UNION ALL
+      SELECT f.id
+      FROM document_folders f
+      JOIN sub ON f.parent_id = sub.id
+      WHERE f.deleted_at IS NULL
+    )
+    UPDATE document_folders
+       SET deleted_at = NOW(), deleted_by = $2
+     WHERE id IN (SELECT id FROM sub)
+     RETURNING id
+    `,
+    [id, userId],
+  );
+  return result.rows.length > 0 ? { id } : null;
+};
+
+/**
+ * Folders in the recycle bin. Only the folder that was actually deleted is
+ * listed; the subfolders that went with it are counted, not listed.
+ */
+export const getDeletedFolders = async () => {
+  const result = await pool.query(`
+    WITH RECURSIVE paths AS (
+      SELECT id, name::text AS path
+      FROM document_folders
+      WHERE parent_id IS NULL
+      UNION ALL
+      SELECT f.id, paths.path || ' / ' || f.name
+      FROM document_folders f
+      JOIN paths ON f.parent_id = paths.id
+    ),
+    roots AS (
+      SELECT f.id, f.name, f.parent_id, f.site_id, f.deleted_at
+      FROM document_folders f
+      LEFT JOIN document_folders p ON p.id = f.parent_id
+      WHERE f.deleted_at IS NOT NULL
+        AND p.deleted_at IS DISTINCT FROM f.deleted_at
+    ),
+    subtree AS (
+      SELECT r.id AS root_id, r.id, r.deleted_at FROM roots r
+      UNION ALL
+      SELECT s.root_id, f.id, s.deleted_at
+      FROM document_folders f
+      JOIN subtree s ON f.parent_id = s.id
+      WHERE f.deleted_at = s.deleted_at
+    )
+    SELECT
+      r.id,
+      r.name,
+      r.site_id,
+      r.deleted_at,
+      pp.path AS parent_path,
+      ((SELECT COUNT(*) FROM subtree s WHERE s.root_id = r.id) - 1)::int
+        AS subfolder_count,
+      (SELECT COUNT(*)
+         FROM documents d
+         JOIN subtree s ON s.id = d.folder_id
+        WHERE s.root_id = r.id AND d.is_archived = FALSE)::int
+        AS document_count
+    FROM roots r
+    LEFT JOIN paths pp ON pp.id = r.parent_id
+    ORDER BY r.deleted_at DESC
+  `);
+  return result.rows;
+};
+
+/**
+ * Restores a folder from the recycle bin, together with the subfolders that
+ * were deleted with it. Refused (409) if its parent folder is still in the bin.
+ * A duplicate sibling name surfaces as error code 23505.
+ * Returns null if the folder isn't in the bin.
+ */
+export const restoreFolder = async (id: number) => {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+
+    const found = await client.query(
+      `SELECT id, parent_id
+         FROM document_folders
+        WHERE id = $1 AND deleted_at IS NOT NULL
+        FOR UPDATE`,
+      [id],
+    );
+    const folder = found.rows[0];
+    if (!folder) {
+      await client.query("ROLLBACK");
+      return null;
+    }
+
+    if (folder.parent_id) {
+      const parent = await client.query(
+        `SELECT deleted_at FROM document_folders WHERE id = $1`,
+        [folder.parent_id],
+      );
+      if (parent.rows[0]?.deleted_at) {
+        throw httpError(
+          409,
+          "Its parent folder is also in the recycle bin. Restore the parent folder first.",
+        );
+      }
+    }
+
+    await client.query(
+      `
+      WITH RECURSIVE sub AS (
+        SELECT id, deleted_at FROM document_folders WHERE id = $1
+        UNION ALL
+        SELECT f.id, s.deleted_at
+        FROM document_folders f
+        JOIN sub s ON f.parent_id = s.id
+        WHERE f.deleted_at = s.deleted_at
+      )
+      UPDATE document_folders
+         SET deleted_at = NULL, deleted_by = NULL
+       WHERE id IN (SELECT id FROM sub)
+      `,
+      [id],
+    );
+
+    await client.query("COMMIT");
+    return { id };
+  } catch (error) {
+    await client.query("ROLLBACK");
+    throw error;
+  } finally {
+    client.release();
+  }
 };
 
 export interface FolderChanges {
@@ -103,7 +250,7 @@ export const updateFolder = async (id: number, changes: FolderChanges) => {
     const current = await client.query(
       `SELECT id, name, parent_id, site_id
          FROM document_folders
-        WHERE id = $1
+        WHERE id = $1 AND deleted_at IS NULL
         FOR UPDATE`,
       [id],
     );
@@ -122,7 +269,8 @@ export const updateFolder = async (id: number, changes: FolderChanges) => {
         }
 
         const parentRes = await client.query(
-          `SELECT id, site_id FROM document_folders WHERE id = $1`,
+          `SELECT id, site_id FROM document_folders
+            WHERE id = $1 AND deleted_at IS NULL`,
           [changes.parentId],
         );
         const parent = parentRes.rows[0];
@@ -186,11 +334,12 @@ export const getFolderTreeForZip = async (rootId: number) => {
     WITH RECURSIVE tree AS (
       SELECT id, name, name::text AS path
       FROM document_folders
-      WHERE id = $1
+      WHERE id = $1 AND deleted_at IS NULL
       UNION ALL
       SELECT f.id, f.name, tree.path || '/' || f.name
       FROM document_folders f
       JOIN tree ON f.parent_id = tree.id
+      WHERE f.deleted_at IS NULL
     )
     SELECT t.path, v.file_blob_name, v.file_name
     FROM tree t
@@ -507,6 +656,21 @@ export const getArchivedDocuments = async () => {
 };
 
 export const restoreDocument = async (id: number) => {
+  // A document can't come back into a folder that is itself in the bin.
+  const folder = await pool.query(
+    `SELECT f.deleted_at
+       FROM documents d
+       JOIN document_folders f ON f.id = d.folder_id
+      WHERE d.id = $1 AND d.is_archived = TRUE`,
+    [id],
+  );
+  if (folder.rows[0]?.deleted_at) {
+    throw httpError(
+      409,
+      "Its folder is in the recycle bin. Restore the folder first.",
+    );
+  }
+
   const result = await pool.query(
     `UPDATE documents
      SET is_archived = FALSE, archived_at = NULL,
