@@ -26,7 +26,7 @@ app = Flask(__name__)
 # come from SHERQ Online, the rest of their session keeps asking for login.
 SHERQ_ONLINE_HOSTS = [h.strip().lower() for h in os.environ.get(
     'SHERQ_ONLINE_HOSTS',
-    'ohs-online-web-hsc0c5a6f2d2ghg8.southafricanorth-01.azurewebsites.net,ohs.sherq.co.za'
+    'ohs-online-web-hsc0c5a6f2d2ghg8.southafricanorth-01.azurewebsites.net,ohs.sherq.co.za,client.sherq.co.za'
 ).split(',') if h.strip()]
 
 
@@ -1273,7 +1273,7 @@ def find_login_user(login_input, password_input):
                     SELECT id, email, password_hash, status, role
                     FROM users
                     WHERE LOWER(TRIM(email)) = LOWER(:login)
-                      AND role IN ('inspector', 'client')
+                      AND role IN ('inspector', 'client', 'rss_staff')
                     ORDER BY id
                 """),
                 {'login': login_input},
