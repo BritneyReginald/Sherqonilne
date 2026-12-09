@@ -1,4 +1,4 @@
-from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify, send_file
+from flask import Flask, render_template, request, redirect, url_for, session, flash, jsonify, send_file, abort
 from flask_sqlalchemy import SQLAlchemy
 from flask_mail import Mail, Message
 from datetime import date, timedelta
@@ -53,6 +53,7 @@ def remember_sherq_online_visitors():
     if came_from_sherq_online():
         session.pop('admin_logged_in', None)
         session.pop('username', None)
+        clear_site_session()
         session['login_required'] = True
         return None
     # 2. Admin typing / bookmarking fire.sherq.co.za: no login at all, no Logout button.
@@ -62,6 +63,7 @@ def remember_sherq_online_visitors():
         if not session.get('login_required'):
             session['admin_logged_in'] = True
             session['username'] = session.get('username') or 'Admin'
+            clear_site_session()   # the admin sees every site
         return None
 
 
@@ -114,6 +116,7 @@ class Extinguisher(db.Model):
     authorized_location = db.Column(db.String(255))
     status = db.Column(db.String(50))
     last_comment = db.Column(db.Text, name='last_ispection_date')
+    site_id = db.Column(db.Integer, index=True)   # which client site (sites.id) owns it
 
 class HoseReel(db.Model):
     __tablename__ = 'hose_reels'
@@ -122,6 +125,7 @@ class HoseReel(db.Model):
     authorized_location = db.Column(db.String(255))
     status = db.Column(db.String(50))
     unit_weight = db.Column(db.String(20))
+    site_id = db.Column(db.Integer, index=True)   # which client site (sites.id) owns it
 
 class Hydrant(db.Model):
     __tablename__ = 'hydrants'
@@ -130,6 +134,7 @@ class Hydrant(db.Model):
     authorized_location = db.Column(db.String(255))
     status = db.Column(db.String(50))
     unit_weight = db.Column(db.String(20))
+    site_id = db.Column(db.Integer, index=True)   # which client site (sites.id) owns it
 
 class InspectionReport(db.Model):
     __tablename__ = 'inspection_reports'
@@ -142,6 +147,7 @@ class InspectionReport(db.Model):
     responses = db.Column(db.Text)
     report_status = db.Column(db.String(50), default='Created')
     deleted_at = db.Column(db.Date, nullable=True)
+    site_id = db.Column(db.Integer, index=True)   # copied from the equipment's site
 
 # Photo taken during an inspection. Stored in the database (not as a file) because files saved
 # inside the app on Azure are wiped on every deploy/restart.
@@ -215,7 +221,7 @@ app.jinja_env.globals['has_findings'] = report_has_findings
 
 
 def count_reports_with_findings():
-    return sum(1 for r in InspectionReport.query.filter(InspectionReport.deleted_at.is_(None)).all() if report_has_findings(r))
+    return sum(1 for r in reports_q().filter(InspectionReport.deleted_at.is_(None)).all() if report_has_findings(r))
 
 
 def get_unit_and_category(qr_id):
@@ -259,6 +265,115 @@ with app.app_context():
         print("Could not create asset_status_notes table:", e)
 
 
+# --- SITES: each client (e.g. Claremont) only sees its own site's equipment and reports ---
+SITE_TABLES = ('extinguishers', 'hose_reels', 'hydrants')
+
+
+def ensure_site_columns():
+    """Adds a site_id column to the equipment and report tables if it is not there yet."""
+    insp = inspect(db.engine)
+    for table in SITE_TABLES + ('inspection_reports',):
+        try:
+            cols = {c['name'] for c in insp.get_columns(table)}
+        except Exception:
+            continue
+        if 'site_id' not in cols:
+            with db.engine.begin() as conn:
+                conn.execute(text(f'ALTER TABLE {table} ADD COLUMN site_id INTEGER'))
+            print(f"Added site_id column to {table}")
+
+
+def fill_report_sites():
+    """Reports without a site get the site of their equipment (matched by QR ID)."""
+    with db.engine.begin() as conn:
+        for table in SITE_TABLES:
+            conn.execute(text(f"""
+                UPDATE inspection_reports
+                SET site_id = (SELECT x.site_id FROM {table} x
+                               WHERE x.qr_code_id = inspection_reports.qr_code_id AND x.site_id IS NOT NULL LIMIT 1)
+                WHERE site_id IS NULL
+                  AND EXISTS (SELECT 1 FROM {table} x
+                              WHERE x.qr_code_id = inspection_reports.qr_code_id AND x.site_id IS NOT NULL)
+            """))
+
+
+# One-time move: everything that existed before sites were added belongs to Claremont.
+EXISTING_DATA_SITE_NAME = os.environ.get('EXISTING_DATA_SITE_NAME', 'Claremont')
+ONE_TIME_MARKER = 'existing_data_to_first_site'
+
+
+def assign_existing_data_once():
+    """Marks all equipment and reports that have no site as Claremont's. Runs only once, ever."""
+    with db.engine.begin() as conn:
+        conn.execute(text("CREATE TABLE IF NOT EXISTS fire_app_migrations (name VARCHAR(100) PRIMARY KEY, done_at TIMESTAMP)"))
+        if conn.execute(text("SELECT 1 FROM fire_app_migrations WHERE name = :n"), {'n': ONE_TIME_MARKER}).first():
+            return  # already done before
+    sites_engine = db.engines['auth'] if auth_db_url else db.engine
+    with sites_engine.connect() as conn:
+        matches = conn.execute(text("SELECT id, name FROM sites WHERE LOWER(TRIM(name)) = LOWER(:n)"),
+                               {'n': EXISTING_DATA_SITE_NAME}).fetchall()
+        if not matches:
+            matches = conn.execute(text("SELECT id, name FROM sites WHERE LOWER(name) LIKE LOWER(:n)"),
+                                   {'n': '%' + EXISTING_DATA_SITE_NAME + '%'}).fetchall()
+    if len(matches) != 1:
+        print(f"Existing data NOT assigned: found {len(matches)} sites matching '{EXISTING_DATA_SITE_NAME}'")
+        return
+    site_id, site_name = matches[0]
+    with db.engine.begin() as conn:
+        for table in SITE_TABLES + ('inspection_reports',):
+            conn.execute(text(f"UPDATE {table} SET site_id = :sid WHERE site_id IS NULL"), {'sid': site_id})
+        conn.execute(text("INSERT INTO fire_app_migrations (name, done_at) VALUES (:n, :t)"),
+                     {'n': ONE_TIME_MARKER, 't': datetime.utcnow()})
+    print(f"Existing equipment and reports assigned to site {site_id} ({site_name})")
+
+
+with app.app_context():
+    try:
+        ensure_site_columns()
+        fill_report_sites()
+    except Exception as e:
+        print("Could not prepare site columns:", e)
+    try:
+        assign_existing_data_once()
+    except Exception as e:
+        print("Could not assign existing data to a site:", e)
+
+
+def current_site_id():
+    """The logged-in client's site. None means 'all sites' (admin and inspectors)."""
+    return session.get('site_id') if session.get('admin_logged_in') else None
+
+
+def site_filter(query, model):
+    sid = current_site_id()
+    return query.filter(model.site_id == sid) if sid else query
+
+
+def reports_q():
+    return site_filter(InspectionReport.query, InspectionReport)
+
+
+def report_or_404(report_id):
+    report = InspectionReport.query.get_or_404(report_id)
+    sid = current_site_id()
+    if sid and report.site_id != sid:
+        abort(404)
+    return report
+
+
+def unit_or_404(qr_id):
+    unit, category = get_unit_and_category(qr_id)
+    sid = current_site_id()
+    if unit is None or (sid and unit.site_id != sid):
+        abort(404)
+    return unit, category
+
+
+def clear_site_session():
+    for key in ('site_id', 'site_name', 'role'):
+        session.pop(key, None)
+
+
 def save_inspection_signature(report_id, data_url, signer_name):
     """Stores the signature drawn on the form (sent as a base64 PNG data URL)."""
     import base64
@@ -282,6 +397,7 @@ def get_report_signature(report_id):
 
 @app.route('/report_signature/<int:report_id>')
 def report_signature(report_id):
+    report_or_404(report_id)
     sig = get_report_signature(report_id)
     if not sig:
         return "No signature", 404
@@ -325,6 +441,7 @@ def get_report_photo(report_id):
 
 @app.route('/report_photo/<int:report_id>')
 def report_photo(report_id):
+    report_or_404(report_id)
     photo = get_report_photo(report_id)
     if not photo:
         return "No photo", 404
@@ -384,7 +501,7 @@ def send_report_email(report_id):
     if not recipient:
         return jsonify({"success": False, "error": "No recipient email provided."}), 400
 
-    report = InspectionReport.query.get_or_404(report_id)
+    report = report_or_404(report_id)
     unit, category = get_unit_and_category(report.qr_code_id)
     responses = json.loads(report.responses)
     current_questions = {
@@ -422,7 +539,7 @@ def send_report_email(report_id):
 
 @app.route('/view_report/<int:report_id>')
 def view_report(report_id):
-    report = InspectionReport.query.get_or_404(report_id)
+    report = report_or_404(report_id)
     unit, category = get_unit_and_category(report.qr_code_id)
     responses = json.loads(report.responses)
     current_questions = {
@@ -452,7 +569,7 @@ def view_report(report_id):
 def admin_alerts():
     if not session.get('admin_logged_in'):
         return redirect(url_for('login'))
-    raw_alerts = InspectionReport.query.filter(InspectionReport.category.like('%Recovery%'), InspectionReport.deleted_at.is_(None)).order_by(InspectionReport.inspection_date.desc()).all()
+    raw_alerts = reports_q().filter(InspectionReport.category.like('%Recovery%'), InspectionReport.deleted_at.is_(None)).order_by(InspectionReport.inspection_date.desc()).all()
     misplaced_alerts = []
     for alert in raw_alerts:
         try:
@@ -478,7 +595,7 @@ def admin_alerts():
 def resolve_alert(report_id):
     if not session.get('admin_logged_in'):
         return redirect(url_for('login'))
-    report = InspectionReport.query.get_or_404(report_id)
+    report = report_or_404(report_id)
     unit, category = get_unit_and_category(report.qr_code_id)
     report.report_status = 'Completed'
     if unit:
@@ -490,12 +607,12 @@ def resolve_alert(report_id):
 def admin_dashboard():
     if not session.get('admin_logged_in'):
         return redirect(url_for('login'))
-    all_reports = InspectionReport.query.filter(InspectionReport.deleted_at.is_(None)).order_by(InspectionReport.inspection_date.desc()).limit(10).all()
-    total_inspections = InspectionReport.query.filter(InspectionReport.deleted_at.is_(None)).count()
-    completed = InspectionReport.query.filter_by(report_status='Completed', deleted_at=None).count()
-    in_progress = InspectionReport.query.filter_by(report_status='In Progress', deleted_at=None).count()
-    created = InspectionReport.query.filter_by(report_status='Created', deleted_at=None).count()
-    raw_alerts = InspectionReport.query.filter(InspectionReport.category.like('%Recovery%'), InspectionReport.deleted_at.is_(None)).order_by(InspectionReport.inspection_date.desc()).all()
+    all_reports = reports_q().filter(InspectionReport.deleted_at.is_(None)).order_by(InspectionReport.inspection_date.desc()).limit(10).all()
+    total_inspections = reports_q().filter(InspectionReport.deleted_at.is_(None)).count()
+    completed = reports_q().filter_by(report_status='Completed', deleted_at=None).count()
+    in_progress = reports_q().filter_by(report_status='In Progress', deleted_at=None).count()
+    created = reports_q().filter_by(report_status='Created', deleted_at=None).count()
+    raw_alerts = reports_q().filter(InspectionReport.category.like('%Recovery%'), InspectionReport.deleted_at.is_(None)).order_by(InspectionReport.inspection_date.desc()).all()
     misplaced_alerts = []
     for alert in raw_alerts:
         try:
@@ -517,9 +634,9 @@ def admin_dashboard():
 def register():
     if not session.get('admin_logged_in'):
         return redirect(url_for('login'))
-    raw_extinguishers = Extinguisher.query.all()
-    raw_hoses = HoseReel.query.all()
-    raw_hydrants = Hydrant.query.all()
+    raw_extinguishers = site_filter(Extinguisher.query, Extinguisher).all()
+    raw_hoses = site_filter(HoseReel.query, HoseReel).all()
+    raw_hydrants = site_filter(Hydrant.query, Hydrant).all()
     extinguishers = [{'qr_code_id': item.qr_code_id, 'type': item.extinguisher_type, 'unit_weight': item.unit_weight, 'location': item.authorized_location, 'status': item.status or 'In Position'} for item in raw_extinguishers]
     hoses = [{'qr_code_id': item.qr_code_id, 'unit_weight': item.unit_weight or 'Standard 30m', 'location': item.authorized_location, 'status': item.status or 'In Position'} for item in raw_hoses]
     hydrants = [{'qr_code_id': item.qr_code_id, 'unit_weight': item.unit_weight or 'Standard Flow', 'location': item.authorized_location, 'status': item.status or 'In Position'} for item in raw_hydrants]
@@ -557,6 +674,7 @@ def add_asset(category):
             new_asset = HoseReel(qr_code_id=generated_id, unit_weight=form_weight or 'Standard 30m', authorized_location=form_location, status='In Position')
         else:
             new_asset = Hydrant(qr_code_id=generated_id, unit_weight=form_weight or 'Standard Flow', authorized_location=form_location, status='In Position')
+        new_asset.site_id = current_site_id()   # belongs to the logged-in user's site
         db.session.add(new_asset)
         db.session.commit()
         return redirect(url_for('register'))
@@ -566,8 +684,8 @@ def add_asset(category):
 def view_history(qr_id):
     if not session.get('admin_logged_in'):
         return redirect(url_for('login'))
-    unit, category = get_unit_and_category(qr_id)
-    historical_reports = InspectionReport.query.filter_by(qr_code_id=qr_id, deleted_at=None).order_by(InspectionReport.inspection_date.desc()).all()
+    unit, category = unit_or_404(qr_id)
+    historical_reports = reports_q().filter_by(qr_code_id=qr_id, deleted_at=None).order_by(InspectionReport.inspection_date.desc()).all()
     return render_template('history.html', qr_code_id=qr_id, unit=unit, category=category, reports=historical_reports)
 
 # --- DOWNLOAD INSPECTION REPORTS AS PDF ---
@@ -709,7 +827,7 @@ def build_reports_pdf(reports):
 def download_report(report_id):
     if not session.get('admin_logged_in'):
         return redirect(url_for('login'))
-    report = InspectionReport.query.get_or_404(report_id)
+    report = report_or_404(report_id)
     pdf_bytes = build_reports_pdf([report])
     filename = f"Inspection_Report_{report.qr_code_id}_{report.inspection_date}.pdf"
     return send_file(io.BytesIO(pdf_bytes), mimetype='application/pdf', as_attachment=True, download_name=filename)
@@ -719,7 +837,8 @@ def download_report(report_id):
 def download_all_reports(qr_id):
     if not session.get('admin_logged_in'):
         return redirect(url_for('login'))
-    reports = InspectionReport.query.filter_by(qr_code_id=qr_id, deleted_at=None).order_by(InspectionReport.inspection_date.desc()).all()
+    unit_or_404(qr_id)
+    reports = reports_q().filter_by(qr_code_id=qr_id, deleted_at=None).order_by(InspectionReport.inspection_date.desc()).all()
     if not reports:
         return redirect(url_for('view_history', qr_id=qr_id))
     pdf_bytes = build_reports_pdf(reports)
@@ -729,7 +848,7 @@ def download_all_reports(qr_id):
 def edit_asset(category, qr_id):
     if not session.get('admin_logged_in'):
         return redirect(url_for('login'))
-    unit, assigned_category = get_unit_and_category(qr_id)
+    unit, assigned_category = unit_or_404(qr_id)
     if request.method == 'POST':
         if unit:
             unit.authorized_location = request.form.get('location') or request.form.get('authorized_location')
@@ -749,7 +868,7 @@ def toggle_inactive(category, qr_id):
     # A reason is required: without one (or when opened as a plain link) nothing changes
     if request.method != 'POST' or not reason or not done_by:
         return redirect(url_for('register'))
-    unit, assigned_category = get_unit_and_category(qr_id)
+    unit, assigned_category = unit_or_404(qr_id)
     if unit:
         unit.status = 'Inactive'
         db.session.add(AssetStatusNote(qr_code_id=qr_id, action='Inactive', reason=reason[:1000], done_by=done_by[:150]))
@@ -761,7 +880,7 @@ def set_active(category, qr_id):
     """Brings an inactive asset back into use (status back to 'In Position')."""
     if not session.get('admin_logged_in'):
         return redirect(url_for('login'))
-    unit, assigned_category = get_unit_and_category(qr_id)
+    unit, assigned_category = unit_or_404(qr_id)
     if unit:
         unit.status = 'In Position'
         db.session.add(AssetStatusNote(qr_code_id=qr_id, action='Active', done_by=session.get('username')))
@@ -774,14 +893,14 @@ def inspection_register():
         return redirect(url_for('login'))
     
     # We filter by deleted_at is None so only active items are shown
-    all_inspections = InspectionReport.query.filter(InspectionReport.deleted_at.is_(None)).order_by(InspectionReport.inspection_date.desc()).all()
+    all_inspections = reports_q().filter(InspectionReport.deleted_at.is_(None)).order_by(InspectionReport.inspection_date.desc()).all()
     
     # We also update stats to count only non-deleted items
     stats = {
-        'total': InspectionReport.query.filter(InspectionReport.deleted_at.is_(None)).count(), 
-        'completed': InspectionReport.query.filter_by(report_status='Completed', deleted_at=None).count(),
-        'in_progress': InspectionReport.query.filter_by(report_status='In Progress', deleted_at=None).count(), 
-        'created': InspectionReport.query.filter_by(report_status='Created', deleted_at=None).count(),
+        'total': reports_q().filter(InspectionReport.deleted_at.is_(None)).count(), 
+        'completed': reports_q().filter_by(report_status='Completed', deleted_at=None).count(),
+        'in_progress': reports_q().filter_by(report_status='In Progress', deleted_at=None).count(), 
+        'created': reports_q().filter_by(report_status='Created', deleted_at=None).count(),
         'findings': count_reports_with_findings()
     }
     return render_template('inspection_register.html', inspections=all_inspections, stats=stats)
@@ -830,7 +949,7 @@ def validate_inspector():
 def delete_inspection(report_id):
     if not session.get('admin_logged_in'):
         return redirect(url_for('login'))
-    report = InspectionReport.query.get_or_404(report_id)
+    report = report_or_404(report_id)
     report.deleted_at = date.today() # Mark date for 30-day countdown
     db.session.commit()
     return redirect(url_for('inspection_register'))
@@ -891,7 +1010,7 @@ def submit_recovery(qr_code_id):
     existing = find_duplicate_report(qr_code_id, request.form.get('inspector_name'), date.today(), f"Recovery Checklist: {category}", json.dumps(res_dict))
     if existing:
         return redirect(url_for('view_report', report_id=existing.id))
-    new_report = InspectionReport(qr_code_id=qr_code_id, inspector_name=request.form.get('inspector_name'), inspection_date=date.today(), category=f"Recovery Checklist: {category}", responses=json.dumps(res_dict), report_status="In Progress" if clean_resp == 'no' else "Completed")
+    new_report = InspectionReport(qr_code_id=qr_code_id, inspector_name=request.form.get('inspector_name'), inspection_date=date.today(), category=f"Recovery Checklist: {category}", responses=json.dumps(res_dict), report_status="In Progress" if clean_resp == 'no' else "Completed", site_id=unit.site_id)
     db.session.add(new_report)
     if unit: unit.status = 'In Position' if clean_resp == 'yes' else 'Displaced'
     db.session.commit()
@@ -944,7 +1063,7 @@ def submit_inspection(qr_code_id):
     existing = find_duplicate_report(qr_code_id, inspector_name, inspection_date, category, responses_json)
     if existing:
         return redirect(url_for('inspection_done', report_id=existing.id))
-    new_report = InspectionReport(qr_code_id=qr_code_id, inspector_name=inspector_name, inspection_date=inspection_date, category=category, responses=responses_json, report_status='Completed')
+    new_report = InspectionReport(qr_code_id=qr_code_id, inspector_name=inspector_name, inspection_date=inspection_date, category=category, responses=responses_json, report_status='Completed', site_id=unit.site_id)
     db.session.add(new_report)
     unit.status = 'In Position'
     db.session.commit()
@@ -970,7 +1089,7 @@ def submit_inspection(qr_code_id):
 @app.route('/inspection_done/<int:report_id>')
 def inspection_done(report_id):
     # Thank-you page is shown via a normal link, so refreshing it can't submit the inspection again
-    report = InspectionReport.query.get_or_404(report_id)
+    report = report_or_404(report_id)
     unit, category = get_unit_and_category(report.qr_code_id)
     return render_template('thank_you.html', unit=unit, category=category, unit_id=report.qr_code_id,
                            inspector_name=report.inspector_name, report_id=report.id)
@@ -1007,7 +1126,7 @@ def recycle_bin():
     db.session.commit()
 
     # 2. Display items that are in the bin
-    trashed = InspectionReport.query.filter(InspectionReport.deleted_at.isnot(None)).all()
+    trashed = reports_q().filter(InspectionReport.deleted_at.isnot(None)).all()
     
     return render_template('recycle.html', trashed=trashed)
 
@@ -1015,7 +1134,7 @@ def recycle_bin():
 def restore_item(report_id):
     if not session.get('admin_logged_in'): 
         return redirect(url_for('login'))
-    report = InspectionReport.query.get_or_404(report_id)
+    report = report_or_404(report_id)
     report.deleted_at = None 
     db.session.commit()
     return redirect(url_for('recycle_bin'))
@@ -1024,7 +1143,7 @@ def restore_item(report_id):
 def delete_permanent(report_id):
     if not session.get('admin_logged_in'):
         return redirect(url_for('login'))
-    report = InspectionReport.query.get_or_404(report_id)
+    report = report_or_404(report_id)
     if report.deleted_at is None:
         # Safety: only reports that are already in the Recycle Bin can be permanently deleted
         return redirect(url_for('recycle_bin'))
@@ -1048,7 +1167,7 @@ def manual_select(category):
     
     # Query the correct database model based on the chosen category
     if formatted_category == 'Fire Extinguisher':
-        raw_items = Extinguisher.query.all()
+        raw_items = site_filter(Extinguisher.query, Extinguisher).all()
         for item in raw_items:
             equipment_list.append({
                 "id": item.id_extinguishers,  # Note: Extinguisher uses id_extinguishers as primary key
@@ -1057,7 +1176,7 @@ def manual_select(category):
             })
             
     elif formatted_category == 'Fire Hose Reel':
-        raw_items = HoseReel.query.all()
+        raw_items = site_filter(HoseReel.query, HoseReel).all()
         for item in raw_items:
             equipment_list.append({
                 "id": item.id,
@@ -1066,7 +1185,7 @@ def manual_select(category):
             })
             
     elif formatted_category == 'Fire Hydrant':
-        raw_items = Hydrant.query.all()
+        raw_items = site_filter(Hydrant.query, Hydrant).all()
         for item in raw_items:
             equipment_list.append({
                 "id": item.id,
@@ -1085,6 +1204,7 @@ def login():
     if request.method == 'GET' and not session.get('login_required'):
         session['admin_logged_in'] = True
         session['username'] = session.get('username') or 'Admin'
+        clear_site_session()
         return redirect(url_for('admin_dashboard'))
 
     if request.method == 'POST':
@@ -1095,9 +1215,19 @@ def login():
 
         if user == 'disabled':
             flash("This account has been disabled. Please contact management.", "danger")
+        elif user == 'nosite':
+            flash("This client login is not linked to a site yet. Please contact management.", "danger")
         elif user:
             session['admin_logged_in'] = True
-            session['username'] = user
+            session['username'] = user['email']
+            session['role'] = user['role']
+            # Clients only see their own site; inspectors see all sites
+            if user.get('site_id'):
+                session['site_id'] = user['site_id']
+                session['site_name'] = user.get('site_name')
+            else:
+                session.pop('site_id', None)
+                session.pop('site_name', None)
             return redirect(url_for('admin_dashboard'))
         else:
             flash("Invalid username or password.", "danger")
@@ -1136,33 +1266,55 @@ def find_login_user(login_input, password_input):
 
     if 'role' in user_columns:
         with engine.connect() as conn:
-            row = conn.execute(
+            # Inspectors and clients may log in. A client email can be used for more than
+            # one site (one login per site), so the password decides which login it is.
+            rows = conn.execute(
                 text("""
-                    SELECT email, password_hash, status
+                    SELECT id, email, password_hash, status, role
                     FROM users
                     WHERE LOWER(TRIM(email)) = LOWER(:login)
-                      AND role = 'inspector'
+                      AND role IN ('inspector', 'client')
+                    ORDER BY id
                 """),
                 {'login': login_input},
-            ).mappings().first()
-        if not row or not check_any_password(password_input, row['password_hash']):
-            return None
-        if row['status'] == 'disabled':
-            return 'disabled'
-        return row['email']
+            ).mappings().all()
+            matched = [r for r in rows if check_any_password(password_input, r['password_hash'])]
+            if not matched:
+                return None
+            active = [r for r in matched if r['status'] != 'disabled']
+            if not active:
+                return 'disabled'
+            row = active[0]
+            user = {'email': row['email'], 'role': row['role'], 'site_id': None, 'site_name': None}
+            if row['role'] == 'client':
+                site = conn.execute(
+                    text("""
+                        SELECT cu.site_id, s.name
+                        FROM client_users cu
+                        LEFT JOIN sites s ON s.id = cu.site_id
+                        WHERE cu.user_id = :uid
+                    """),
+                    {'uid': row['id']},
+                ).mappings().first()
+                if not site or not site['site_id']:
+                    return 'nosite'
+                user['site_id'] = site['site_id']
+                user['site_name'] = site['name']
+            return user
 
     row = db.session.execute(
         text("SELECT username, password_hash FROM users WHERE username = :login"),
         {'login': login_input},
     ).mappings().first()
     if row and check_any_password(password_input, row['password_hash']):
-        return row['username']
+        return {'email': row['username'], 'role': 'inspector', 'site_id': None, 'site_name': None}
     return None
 
 @app.route('/logout')
 def logout():
     session.pop('admin_logged_in', None)
     session.pop('username', None)
+    clear_site_session()
     if not session.get('login_required'):
         # Direct visitors have no login page, so send them back to the start page
         return redirect(url_for('home'))
