@@ -347,14 +347,28 @@ with app.app_context():
         print("Could not assign existing data to a site:", e)
 
 
+def current_site_ids():
+    """The logged-in person's site(s), e.g. [3] or [3, 5]. None means 'all sites' (admin and RSS staff)."""
+    if not session.get('admin_logged_in'):
+        return None
+    ids = session.get('site_ids')
+    return [int(i) for i in ids] if ids else None
+
+
 def current_site_id():
-    """The logged-in client's site. None means 'all sites' (admin and inspectors)."""
-    return session.get('site_id') if session.get('admin_logged_in') else None
+    """The site new equipment goes to when the person has exactly one site."""
+    ids = current_site_ids()
+    return ids[0] if ids else None
+
+
+def site_allowed(site_id):
+    ids = current_site_ids()
+    return ids is None or site_id in ids
 
 
 def site_filter(query, model):
-    sid = current_site_id()
-    return query.filter(model.site_id == sid) if sid else query
+    ids = current_site_ids()
+    return query.filter(model.site_id.in_(ids)) if ids else query
 
 
 def reports_q():
@@ -363,16 +377,14 @@ def reports_q():
 
 def report_or_404(report_id):
     report = InspectionReport.query.get_or_404(report_id)
-    sid = current_site_id()
-    if sid and report.site_id != sid:
+    if not site_allowed(report.site_id):
         abort(404)
     return report
 
 
 def unit_or_404(qr_id):
     unit, category = get_unit_and_category(qr_id)
-    sid = current_site_id()
-    if unit is None or (sid and unit.site_id != sid):
+    if unit is None or not site_allowed(unit.site_id):
         abort(404)
     return unit, category
 
@@ -380,15 +392,24 @@ def unit_or_404(qr_id):
 def scan_unit(qr_id):
     """For the scan / inspection pages: someone logged in only reaches their own site's equipment."""
     unit, category = get_unit_and_category(qr_id)
-    sid = current_site_id()
-    if unit is not None and sid and unit.site_id != sid:
+    if unit is not None and not site_allowed(unit.site_id):
         return None, None
     return unit, category
 
 
 def clear_site_session():
-    for key in ('site_id', 'site_name', 'role'):
+    for key in ('site_id', 'site_ids', 'sites', 'site_name', 'role'):
         session.pop(key, None)
+
+
+def set_site_session(sites):
+    """sites: [(id, name), ...] the person belongs to. Empty list = all sites (admin / RSS staff)."""
+    for key in ('site_id', 'site_ids', 'sites', 'site_name'):
+        session.pop(key, None)
+    if sites:
+        session['site_ids'] = [int(i) for i, _ in sites]
+        session['sites'] = [[int(i), n] for i, n in sites]
+        session['site_name'] = ', '.join(n or f'Site {i}' for i, n in sites)
 
 
 def save_inspection_signature(report_id, data_url, signer_name):
@@ -691,11 +712,15 @@ def add_asset(category):
             new_asset = HoseReel(qr_code_id=generated_id, unit_weight=form_weight or 'Standard 30m', authorized_location=form_location, status='In Position')
         else:
             new_asset = Hydrant(qr_code_id=generated_id, unit_weight=form_weight or 'Standard Flow', authorized_location=form_location, status='In Position')
-        new_asset.site_id = current_site_id()   # belongs to the logged-in user's site
+        ids = current_site_ids()
+        chosen = request.form.get('site_id', type=int)
+        # Belongs to the logged-in person's site (if they have several, the one they picked)
+        new_asset.site_id = (chosen if chosen in ids else ids[0]) if ids else None
         db.session.add(new_asset)
         db.session.commit()
         return redirect(url_for('register'))
-    return render_template('add_asset.html', category=category, next_id=generated_id)
+    return render_template('add_asset.html', category=category, next_id=generated_id,
+                           my_sites=session.get('sites') if current_site_ids() else [])
 
 @app.route('/admin/view_history/<qr_id>')
 def view_history(qr_id):
@@ -1238,13 +1263,8 @@ def login():
             session['admin_logged_in'] = True
             session['username'] = user['email']
             session['role'] = user['role']
-            # Clients only see their own site; inspectors see all sites
-            if user.get('site_id'):
-                session['site_id'] = user['site_id']
-                session['site_name'] = user.get('site_name')
-            else:
-                session.pop('site_id', None)
-                session.pop('site_name', None)
+            # Clients and inspectors only see their own site(s); RSS staff see all sites
+            set_site_session(user.get('sites') or [])
             return redirect(url_for('admin_dashboard'))
         else:
             flash("Invalid username or password.", "danger")
@@ -1266,33 +1286,29 @@ def check_any_password(plain, stored):
     return plain == stored
 
 
-def find_user_site(conn, user_id):
+def find_user_sites(conn, user_id):
     """
-    Which site a login belongs to, as (site_id, site_name), or None.
-    1. The user is in client_users (a client login).
-    2. Otherwise follow created_by: an inspector created by the Claremont client login
-       belongs to Claremont (checked up to 3 steps up).
+    The site(s) a login belongs to, as [(site_id, site_name), ...] (empty = none).
+      - clients:    client_users (user_id -> site_id)
+      - inspectors: inspector_assignments (user_id -> site_id); one inspector can have several sites
+                    (this is what SHERQ Online's "Edit Assigned Sites" screen fills in)
     """
-    seen = set()
-    current = user_id
-    for _ in range(4):
-        if current is None or current in seen:
-            return None
-        seen.add(current)
-        site = conn.execute(text("""
-            SELECT cu.site_id, s.name
-            FROM client_users cu
-            LEFT JOIN sites s ON s.id = cu.site_id
-            WHERE cu.user_id = :uid
-        """), {'uid': current}).first()
-        if site and site[0]:
-            return site[0], site[1]
-        try:
-            creator = conn.execute(text("SELECT created_by FROM users WHERE id = :uid"), {'uid': current}).first()
-        except Exception:
-            return None
-        current = creator[0] if creator else None
-    return None
+    found = {}
+    insp = inspect(conn)
+    for table in ('client_users', 'inspector_assignments'):
+        if not insp.has_table(table):
+            continue
+        rows = conn.execute(text(f"""
+            SELECT x.site_id, s.name
+            FROM {table} x
+            LEFT JOIN sites s ON s.id = x.site_id
+            WHERE x.user_id = :uid
+            ORDER BY s.name
+        """), {'uid': user_id}).fetchall()
+        for site_id, name in rows:
+            if site_id is not None:
+                found[int(site_id)] = name
+    return sorted(found.items(), key=lambda kv: (kv[1] or '', kv[0]))
 
 
 def find_login_user(login_input, password_input):
@@ -1331,12 +1347,10 @@ def find_login_user(login_input, password_input):
             if not active:
                 return 'disabled'
             row = active[0]
-            user = {'email': row['email'], 'role': row['role'], 'site_id': None, 'site_name': None}
+            user = {'email': row['email'], 'role': row['role'], 'sites': []}
             if row['role'] in ('client', 'inspector'):
-                site = find_user_site(conn, row['id'])
-                if site:
-                    user['site_id'], user['site_name'] = site
-                else:
+                user['sites'] = find_user_sites(conn, row['id'])
+                if not user['sites']:
                     # Not linked to any client: they may not see anything
                     return 'nosite'
             return user
@@ -1346,7 +1360,7 @@ def find_login_user(login_input, password_input):
         {'login': login_input},
     ).mappings().first()
     if row and check_any_password(password_input, row['password_hash']):
-        return {'email': row['username'], 'role': 'inspector', 'site_id': None, 'site_name': None}
+        return {'email': row['username'], 'role': 'inspector', 'sites': []}
     return None
 
 # --- LOGIN HANDOVER FROM SHERQ ONLINE ---
@@ -1391,21 +1405,20 @@ def sso_login():
     with engine.connect() as conn:
         row = conn.execute(text("SELECT id, email, role, status FROM users WHERE id = :uid"),
                            {'uid': payload['userId']}).mappings().first()
-        site = find_user_site(conn, row['id']) if row else None
+        sites = find_user_sites(conn, row['id']) if row else []
     clear_site_session()
     session.pop('admin_logged_in', None)
     session['login_required'] = True
     if not row or row['status'] == 'disabled' or row['role'] not in ('inspector', 'client', 'rss_staff'):
         flash("This account cannot use the Fire app. Please contact management.", "danger")
         return redirect(url_for('login'))
-    if row['role'] in ('inspector', 'client') and not site:
+    if row['role'] in ('inspector', 'client') and not sites:
         flash("This login is not linked to a client yet. Please contact management.", "danger")
         return redirect(url_for('login'))
     session['admin_logged_in'] = True
     session['username'] = row['email']
     session['role'] = row['role']
-    if site:
-        session['site_id'], session['site_name'] = site
+    set_site_session(sites if row['role'] in ('inspector', 'client') else [])
     # A small page that moves on to the scan landing page (and removes the token from the address bar)
     target = url_for('scan_landing')
     return (f'<!doctype html><meta charset="utf-8"><title>Signing in...</title>'

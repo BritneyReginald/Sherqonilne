@@ -52,6 +52,17 @@
                                 <input type="text" name="weight" class="form-control" placeholder="e.g. 9kg or 30m" required>
                             </div>
 
+                            {% if my_sites and my_sites|length > 1 %}
+                            <!-- Only for people assigned to more than one site: pick which of THEIR sites -->
+                            <div class="mb-3">
+                                <label class="form-label">Site</label>
+                                <select name="site_id" class="form-select" required>
+                                    {% for site in my_sites %}
+                                    <option value="{{ site[0] }}">{{ site[1] }}</option>
+                                    {% endfor %}
+                                </select>
+                            </div>
+                            {% endif %}
                             <div class="mb-3">
                                 <label class="form-label">Authorized Location</label>
                                 <input type="text" name="location" class="form-control" placeholder="e.g. Main Reception" required>
