@@ -4,6 +4,10 @@ from flask_mail import Mail, Message
 from datetime import date, timedelta
 from datetime import datetime, timedelta
 import json
+import hmac
+import hashlib
+import base64
+import time
 import os
 import io
 from fpdf import FPDF  # Pure Python PDF generation - works perfectly on Python 3.14
@@ -48,6 +52,10 @@ def on_admin_address():
 
 @app.before_request
 def remember_sherq_online_visitors():
+    # Local testing only (run_local_test.py sets this): everyone gets the login page
+    if os.environ.get('ALWAYS_REQUIRE_LOGIN') == '1' and not session.get('login_required'):
+        session.pop('admin_logged_in', None)
+        session['login_required'] = True
     # 1. Came from SHERQ Online (ohs.sherq.co.za/login/inspector): must ALWAYS log in on our
     #    login page, on any address (also fire.sherq.co.za). They get the Logout button.
     if came_from_sherq_online():
@@ -366,6 +374,15 @@ def unit_or_404(qr_id):
     sid = current_site_id()
     if unit is None or (sid and unit.site_id != sid):
         abort(404)
+    return unit, category
+
+
+def scan_unit(qr_id):
+    """For the scan / inspection pages: someone logged in only reaches their own site's equipment."""
+    unit, category = get_unit_and_category(qr_id)
+    sid = current_site_id()
+    if unit is not None and sid and unit.site_id != sid:
+        return None, None
     return unit, category
 
 
@@ -979,29 +996,29 @@ def login_dashboard():
 
 @app.route('/scan/<string:qr_code_id>')
 def scan_asset(qr_code_id):
-    unit, category = get_unit_and_category(qr_code_id)
+    unit, category = scan_unit(qr_code_id)
     return render_template('details.html', unit=unit, category=category) if unit else ("Not Found", 404)
 
 @app.route('/details/<string:qr_code_id>')
 def details(qr_code_id):
-    unit, category = get_unit_and_category(qr_code_id)
+    unit, category = scan_unit(qr_code_id)
     return render_template('details.html', unit=unit, category=category) if unit else ("Not Found", 404)
 
 @app.route('/questionnaire/<string:qr_code_id>')
 def load_questionnaire(qr_code_id):
-    unit, category = get_unit_and_category(qr_code_id)
+    unit, category = scan_unit(qr_code_id)
     return render_template('questionnaire.html', unit=unit, category=category, today_date=date.today().isoformat(), employees=Employee.query.order_by(Employee.full_name.asc()).all()) if unit else ("Not Found", 404)
 
 @app.route('/recovery/<string:qr_code_id>')
 def load_recovery(qr_code_id):
-    unit, category = get_unit_and_category(qr_code_id)
+    unit, category = scan_unit(qr_code_id)
     # ?alert=<id> means the admin pressed "Attend" on the Alerts page
     alert_id = request.args.get('alert', type=int)
     return render_template('recovery.html', unit=unit, category=category, alert_id=alert_id, employees=Employee.query.order_by(Employee.full_name.asc()).all()) if unit else ("Not Found", 404)
 
 @app.route('/submit_recovery/<string:qr_code_id>', methods=['POST'])
 def submit_recovery(qr_code_id):
-    unit, category = get_unit_and_category(qr_code_id)
+    unit, category = scan_unit(qr_code_id)
     if not unit: return "Not Found", 404
     clean_resp = 'yes' if 'yes' in request.form.get('will_recover', '').lower() else 'no'
     res_dict = {"Is Unit Returned To Authorized Position?": clean_resp.upper(), "Operational Comments / Reason for Move": request.form.get('comments', 'No comments.')}
@@ -1052,7 +1069,7 @@ def submit_recovery(qr_code_id):
 
 @app.route('/submit_inspection/<string:qr_code_id>', methods=['POST'])
 def submit_inspection(qr_code_id):
-    unit, category = get_unit_and_category(qr_code_id)
+    unit, category = scan_unit(qr_code_id)
     if not unit: return "Not Found", 404
     # Keep the checklist answers plus any comments the inspector typed (empty comment boxes are skipped)
     resp = {k: v.strip() for k, v in request.form.items()
@@ -1216,7 +1233,7 @@ def login():
         if user == 'disabled':
             flash("This account has been disabled. Please contact management.", "danger")
         elif user == 'nosite':
-            flash("This client login is not linked to a site yet. Please contact management.", "danger")
+            flash("This login is not linked to a client yet. Please contact management.", "danger")
         elif user:
             session['admin_logged_in'] = True
             session['username'] = user['email']
@@ -1247,6 +1264,35 @@ def check_any_password(plain, stored):
     if stored.startswith(('pbkdf2:', 'scrypt:')):
         return check_password_hash(stored, plain)
     return plain == stored
+
+
+def find_user_site(conn, user_id):
+    """
+    Which site a login belongs to, as (site_id, site_name), or None.
+    1. The user is in client_users (a client login).
+    2. Otherwise follow created_by: an inspector created by the Claremont client login
+       belongs to Claremont (checked up to 3 steps up).
+    """
+    seen = set()
+    current = user_id
+    for _ in range(4):
+        if current is None or current in seen:
+            return None
+        seen.add(current)
+        site = conn.execute(text("""
+            SELECT cu.site_id, s.name
+            FROM client_users cu
+            LEFT JOIN sites s ON s.id = cu.site_id
+            WHERE cu.user_id = :uid
+        """), {'uid': current}).first()
+        if site and site[0]:
+            return site[0], site[1]
+        try:
+            creator = conn.execute(text("SELECT created_by FROM users WHERE id = :uid"), {'uid': current}).first()
+        except Exception:
+            return None
+        current = creator[0] if creator else None
+    return None
 
 
 def find_login_user(login_input, password_input):
@@ -1286,20 +1332,13 @@ def find_login_user(login_input, password_input):
                 return 'disabled'
             row = active[0]
             user = {'email': row['email'], 'role': row['role'], 'site_id': None, 'site_name': None}
-            if row['role'] == 'client':
-                site = conn.execute(
-                    text("""
-                        SELECT cu.site_id, s.name
-                        FROM client_users cu
-                        LEFT JOIN sites s ON s.id = cu.site_id
-                        WHERE cu.user_id = :uid
-                    """),
-                    {'uid': row['id']},
-                ).mappings().first()
-                if not site or not site['site_id']:
+            if row['role'] in ('client', 'inspector'):
+                site = find_user_site(conn, row['id'])
+                if site:
+                    user['site_id'], user['site_name'] = site
+                else:
+                    # Not linked to any client: they may not see anything
                     return 'nosite'
-                user['site_id'] = site['site_id']
-                user['site_name'] = site['name']
             return user
 
     row = db.session.execute(
@@ -1309,6 +1348,70 @@ def find_login_user(login_input, password_input):
     if row and check_any_password(password_input, row['password_hash']):
         return {'email': row['username'], 'role': 'inspector', 'site_id': None, 'site_name': None}
     return None
+
+# --- LOGIN HANDOVER FROM SHERQ ONLINE ---
+# After someone logs in on SHERQ Online (client.sherq.co.za), Resego's app sends them to
+#   https://fire.sherq.co.za/sso?token=<their login token>
+# The token is signed with JWT_SECRET (the same secret as SHERQ Online; set it on Azure for
+# ohs-online-fire too). We check it, find the person and their client, log them in, and take
+# them to the scan landing page. No second login.
+def _b64url_decode(part):
+    return base64.urlsafe_b64decode(part + '=' * (-len(part) % 4))
+
+
+def verify_sherq_token(token):
+    """Returns the token's contents (userId, role, ...) if it is genuine and not expired, else None."""
+    secret = os.environ.get('JWT_SECRET')
+    if not secret or not token or token.count('.') != 2:
+        return None
+    try:
+        header_b64, payload_b64, signature_b64 = token.split('.')
+        header = json.loads(_b64url_decode(header_b64))
+        if header.get('alg') != 'HS256':
+            return None
+        expected = hmac.new(secret.encode('utf-8'), f'{header_b64}.{payload_b64}'.encode('ascii'), hashlib.sha256).digest()
+        if not hmac.compare_digest(expected, _b64url_decode(signature_b64)):
+            return None
+        payload = json.loads(_b64url_decode(payload_b64))
+        if payload.get('exp') and time.time() > float(payload['exp']):
+            return None
+        return payload
+    except Exception:
+        return None
+
+
+@app.route('/sso')
+def sso_login():
+    payload = verify_sherq_token(request.args.get('token', ''))
+    if not payload or not payload.get('userId'):
+        # Not a valid handover: fall back to the normal Fire login page
+        session['login_required'] = True
+        return redirect(url_for('login'))
+    engine = db.engines['auth'] if auth_db_url else db.engine
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT id, email, role, status FROM users WHERE id = :uid"),
+                           {'uid': payload['userId']}).mappings().first()
+        site = find_user_site(conn, row['id']) if row else None
+    clear_site_session()
+    session.pop('admin_logged_in', None)
+    session['login_required'] = True
+    if not row or row['status'] == 'disabled' or row['role'] not in ('inspector', 'client', 'rss_staff'):
+        flash("This account cannot use the Fire app. Please contact management.", "danger")
+        return redirect(url_for('login'))
+    if row['role'] in ('inspector', 'client') and not site:
+        flash("This login is not linked to a client yet. Please contact management.", "danger")
+        return redirect(url_for('login'))
+    session['admin_logged_in'] = True
+    session['username'] = row['email']
+    session['role'] = row['role']
+    if site:
+        session['site_id'], session['site_name'] = site
+    # A small page that moves on to the scan landing page (and removes the token from the address bar)
+    target = url_for('scan_landing')
+    return (f'<!doctype html><meta charset="utf-8"><title>Signing in...</title>'
+            f'<script>location.replace("{target}");</script>'
+            f'<noscript><a href="{target}">Continue</a></noscript>')
+
 
 @app.route('/logout')
 def logout():
