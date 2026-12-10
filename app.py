@@ -1426,6 +1426,40 @@ def sso_login():
             f'<noscript><a href="{target}">Continue</a></noscript>')
 
 
+# Admin-only check: which site owns how much equipment / how many reports (no client data shown)
+@app.route('/admin/site-check')
+def site_check():
+    if not session.get('admin_logged_in') or current_site_ids() is not None:
+        abort(404)   # only the admin link (all sites) can open this
+    sites_engine = db.engines['auth'] if auth_db_url else db.engine
+    with sites_engine.connect() as conn:
+        sites = {r[0]: r[1] for r in conn.execute(text("SELECT id, name FROM sites ORDER BY name"))}
+    counts = {}
+    with db.engine.connect() as conn:
+        for table in SITE_TABLES + ('inspection_reports',):
+            for site_id, n in conn.execute(text(f"SELECT site_id, COUNT(*) FROM {table} GROUP BY site_id")):
+                counts.setdefault(site_id, {})[table] = n
+        try:
+            done = conn.execute(text("SELECT done_at FROM fire_app_migrations WHERE name = :n"), {'n': ONE_TIME_MARKER}).first()
+        except Exception:
+            done = None
+    rows = []
+    for site_id in sorted(counts, key=lambda k: (k is None, str(sites.get(k, '')))):
+        c = counts[site_id]
+        name = 'NO SITE (only the admin sees these)' if site_id is None else f'{sites.get(site_id, "(unknown site)")} (id {site_id})'
+        rows.append(f"<tr><td>{name}</td><td>{c.get('extinguishers', 0)}</td><td>{c.get('hose_reels', 0)}</td>"
+                    f"<td>{c.get('hydrants', 0)}</td><td>{c.get('inspection_reports', 0)}</td></tr>")
+    matching = [f'{n} (id {i})' for i, n in sites.items() if EXISTING_DATA_SITE_NAME.lower() in (n or '').lower()]
+    return ('<html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>'
+            'body{font-family:Arial;padding:16px} table{border-collapse:collapse} td,th{border:1px solid #ccc;padding:6px 10px}'
+            '</style></head><body><h2>Site check</h2>'
+            f'<p><b>Old data moved to "{EXISTING_DATA_SITE_NAME}":</b> {"YES, on " + str(done[0]) if done else "NOT YET"}</p>'
+            f'<p><b>Sites whose name contains "{EXISTING_DATA_SITE_NAME}":</b> {", ".join(matching) or "none"}</p>'
+            '<table><tr><th>Site</th><th>Extinguishers</th><th>Hose reels</th><th>Hydrants</th><th>Reports</th></tr>'
+            + ''.join(rows) + '</table>'
+            f'<p><b>All sites:</b> {", ".join(f"{n} (id {i})" for i, n in sites.items())}</p></body></html>')
+
+
 @app.route('/logout')
 def logout():
     session.pop('admin_logged_in', None)
