@@ -306,7 +306,9 @@ def fill_report_sites():
 
 
 # One-time move: everything that existed before sites were added belongs to Claremont.
-EXISTING_DATA_SITE_NAME = os.environ.get('EXISTING_DATA_SITE_NAME', 'Claremont')
+EXISTING_DATA_SITE_NAME = os.environ.get('EXISTING_DATA_SITE_NAME', 'Claremount')
+# The site that owns all data from before sites existed: "Claremount", id 5 in SHERQ Online's sites table
+EXISTING_DATA_SITE_ID = os.environ.get('EXISTING_DATA_SITE_ID', '5')
 ONE_TIME_MARKER = 'existing_data_to_first_site'
 
 
@@ -318,8 +320,14 @@ def assign_existing_data_once():
             return  # already done before
     sites_engine = db.engines['auth'] if auth_db_url else db.engine
     with sites_engine.connect() as conn:
-        matches = conn.execute(text("SELECT id, name FROM sites WHERE LOWER(TRIM(name)) = LOWER(:n)"),
-                               {'n': EXISTING_DATA_SITE_NAME}).fetchall()
+        matches = []
+        if EXISTING_DATA_SITE_ID and EXISTING_DATA_SITE_ID.isdigit():
+            # Use the exact site id (safest: spelling does not matter)
+            matches = conn.execute(text("SELECT id, name FROM sites WHERE id = :sid"),
+                                   {'sid': int(EXISTING_DATA_SITE_ID)}).fetchall()
+        if not matches:
+            matches = conn.execute(text("SELECT id, name FROM sites WHERE LOWER(TRIM(name)) = LOWER(:n)"),
+                                   {'n': EXISTING_DATA_SITE_NAME}).fetchall()
         if not matches:
             matches = conn.execute(text("SELECT id, name FROM sites WHERE LOWER(name) LIKE LOWER(:n)"),
                                    {'n': '%' + EXISTING_DATA_SITE_NAME + '%'}).fetchall()
