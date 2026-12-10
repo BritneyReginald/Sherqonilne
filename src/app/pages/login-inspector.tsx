@@ -28,7 +28,8 @@ export function LoginInspector() {
       await loginInspector(username.trim(), password);
       // NOTE: this is a placeholder redirect only — see flag below about
       // the token handoff this still needs.
-      window.location.href = FIRE_EQUIPMENT_URL;
+      const saved = JSON.parse(localStorage.getItem("sherq_auth") || "{}");
+      window.location.href = `${FIRE_EQUIPMENT_URL}sso?token=${encodeURIComponent(saved.token || "")}`;
     } catch (err: any) {
       setError(err.message || "Login failed");
     } finally {
