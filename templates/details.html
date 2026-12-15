@@ -156,6 +156,11 @@
                         
                         <a href="{{ url_for('load_recovery', qr_code_id=unit.qr_code_id) }}" class="btn btn-outline-blue btn-lg d-flex align-items-center justify-content-center">NO, MISPLACED</a>
                     </div>
+                    {% if checklist_user %}
+                    <p class="mt-3 mb-0 small text-muted">
+                        Signed in as <strong>{{ checklist_user.email }}</strong>
+                    </p>
+                    {% endif %}
                 </div>
             </div>
             

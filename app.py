@@ -50,6 +50,19 @@ def on_admin_address():
     return (request.host or '').split(':')[0].lower() in ADMIN_BYPASS_HOSTS
 
 
+# Old Azure address (on stickers printed before the domain change): send people to fire.sherq.co.za
+OLD_APP_HOSTS = [h.strip().lower() for h in os.environ.get(
+    'OLD_APP_HOSTS', 'ohs-online-fire-a2a2duhchxd2cjcg.southafricanorth-01.azurewebsites.net'
+).split(',') if h.strip()]
+MAIN_APP_ADDRESS = os.environ.get('MAIN_APP_ADDRESS', 'https://fire.sherq.co.za').rstrip('/')
+
+
+@app.before_request
+def move_old_address_to_domain():
+    if request.method == 'GET' and (request.host or '').split(':')[0].lower() in OLD_APP_HOSTS:
+        return redirect(MAIN_APP_ADDRESS + request.full_path.rstrip('?'), code=301)
+
+
 @app.before_request
 def remember_sherq_online_visitors():
     # Local testing only (run_local_test.py sets this): everyone gets the login page
@@ -1027,32 +1040,123 @@ def login_dashboard():
     return render_template('log_dashboard.html') # A clean version for the home page
 
 
+# --- LOGIN BEFORE A CHECKLIST ---
+# Anyone may scan a sticker and see the equipment details. Pressing "YES, CONFIRMED" or
+# "NO, MISPLACED" asks them to log in first, with the same email + password they use on
+# SHERQ Online / the dashboard. They stay signed in until the browser is closed.
+def checklist_person():
+    """The person signed in for checklists: {'email', 'role', 'site_ids'}, or None."""
+    person = session.get('checklist_user')
+    if person:
+        return person
+    # Already logged in through SHERQ Online or the Fire login page: no need to log in again
+    if session.get('login_required') and session.get('admin_logged_in') and session.get('role'):
+        return {'email': session.get('username'), 'role': session.get('role'),
+                'site_ids': session.get('site_ids') or []}
+    return None
+
+
+def checklist_site_ok(person, unit):
+    """Inspectors and clients may only do checklists for their own site's equipment."""
+    if person.get('role') not in ('inspector', 'client'):
+        return True
+    site_ids = [int(i) for i in (person.get('site_ids') or [])]
+    return not site_ids or unit.site_id is None or unit.site_id in site_ids
+
+
+def checklist_login_needed(qr_code_id, unit):
+    """Returns a page to show instead of the checklist, or None when the person may carry on."""
+    person = checklist_person()
+    if not person:
+        if request.method == 'POST':
+            next_url = url_for('details', qr_code_id=qr_code_id)
+        else:
+            next_url = request.full_path.rstrip('?')
+        return redirect(url_for('checklist_login', next=next_url))
+    if not checklist_site_ok(person, unit):
+        other = url_for('checklist_logout', next=url_for('details', qr_code_id=qr_code_id))
+        return (render_template('login.html', form_action=None, back_url=url_for('scan_landing'),
+                                blocked_message=f"This equipment belongs to another client, so {person.get('email')} "
+                                                f"can't do its checklist.",
+                                other_login_url=other), 403)
+    return None
+
+
+def safe_next(value, fallback):
+    value = value or ''
+    return value if value.startswith('/') and not value.startswith('//') else fallback
+
+
+@app.route('/checklist-login', methods=['GET', 'POST'])
+def checklist_login():
+    next_url = safe_next(request.values.get('next'), url_for('scan_landing'))
+    if request.method == 'GET' and checklist_person():
+        return redirect(next_url)
+    if request.method == 'POST':
+        user = find_login_user((request.form.get('username') or '').strip(), request.form.get('password') or '')
+        if user == 'disabled':
+            flash("This account has been disabled. Please contact management.", "danger")
+        elif user == 'nosite':
+            flash("This login is not linked to a client yet. Please contact management.", "danger")
+        elif user:
+            session['checklist_user'] = {
+                'email': user['email'],
+                'role': user['role'],
+                'site_ids': [int(i) for i, _ in (user.get('sites') or [])],
+            }
+            return redirect(next_url)
+        else:
+            flash("Invalid username or password.", "danger")
+    # "Back" goes to the equipment the person was looking at
+    back_url = url_for('scan_landing')
+    parts = next_url.split('?')[0].strip('/').split('/')
+    if len(parts) == 2 and parts[0] in ('questionnaire', 'recovery', 'details') and parts[1]:
+        back_url = url_for('details', qr_code_id=parts[1])
+    return render_template('login.html', form_action=url_for('checklist_login', next=next_url),
+                           back_url=back_url,
+                           subtitle="Please log in to continue with the checklist")
+
+
+@app.route('/checklist-logout')
+def checklist_logout():
+    session.pop('checklist_user', None)
+    return redirect(safe_next(request.args.get('next'), url_for('scan_landing')))
+
+
 @app.route('/scan/<string:qr_code_id>')
 def scan_asset(qr_code_id):
     unit, category = scan_unit(qr_code_id)
-    return render_template('details.html', unit=unit, category=category) if unit else ("Not Found", 404)
+    return render_template('details.html', unit=unit, category=category, checklist_user=checklist_person()) if unit else ("Not Found", 404)
 
 @app.route('/details/<string:qr_code_id>')
 def details(qr_code_id):
     unit, category = scan_unit(qr_code_id)
-    return render_template('details.html', unit=unit, category=category) if unit else ("Not Found", 404)
+    return render_template('details.html', unit=unit, category=category, checklist_user=checklist_person()) if unit else ("Not Found", 404)
 
 @app.route('/questionnaire/<string:qr_code_id>')
 def load_questionnaire(qr_code_id):
     unit, category = scan_unit(qr_code_id)
-    return render_template('questionnaire.html', unit=unit, category=category, today_date=date.today().isoformat(), employees=Employee.query.order_by(Employee.full_name.asc()).all()) if unit else ("Not Found", 404)
+    if not unit: return "Not Found", 404
+    stop = checklist_login_needed(qr_code_id, unit)
+    if stop: return stop
+    return render_template('questionnaire.html', unit=unit, category=category, today_date=date.today().isoformat(), employees=Employee.query.order_by(Employee.full_name.asc()).all())
 
 @app.route('/recovery/<string:qr_code_id>')
 def load_recovery(qr_code_id):
     unit, category = scan_unit(qr_code_id)
+    if not unit: return "Not Found", 404
+    stop = checklist_login_needed(qr_code_id, unit)
+    if stop: return stop
     # ?alert=<id> means the admin pressed "Attend" on the Alerts page
     alert_id = request.args.get('alert', type=int)
-    return render_template('recovery.html', unit=unit, category=category, alert_id=alert_id, employees=Employee.query.order_by(Employee.full_name.asc()).all()) if unit else ("Not Found", 404)
+    return render_template('recovery.html', unit=unit, category=category, alert_id=alert_id, employees=Employee.query.order_by(Employee.full_name.asc()).all())
 
 @app.route('/submit_recovery/<string:qr_code_id>', methods=['POST'])
 def submit_recovery(qr_code_id):
     unit, category = scan_unit(qr_code_id)
     if not unit: return "Not Found", 404
+    stop = checklist_login_needed(qr_code_id, unit)
+    if stop: return stop
     clean_resp = 'yes' if 'yes' in request.form.get('will_recover', '').lower() else 'no'
     res_dict = {"Is Unit Returned To Authorized Position?": clean_resp.upper(), "Operational Comments / Reason for Move": request.form.get('comments', 'No comments.')}
     if clean_resp == 'no':
@@ -1104,6 +1208,8 @@ def submit_recovery(qr_code_id):
 def submit_inspection(qr_code_id):
     unit, category = scan_unit(qr_code_id)
     if not unit: return "Not Found", 404
+    stop = checklist_login_needed(qr_code_id, unit)
+    if stop: return stop
     # Keep the checklist answers plus any comments the inspector typed (empty comment boxes are skipped)
     resp = {k: v.strip() for k, v in request.form.items()
             if k not in ['inspector_name', 'inspection_date', 'signature_data'] and (not k.endswith('_comment') or v.strip())}
@@ -1470,6 +1576,7 @@ def site_check():
 
 @app.route('/logout')
 def logout():
+    session.pop('checklist_user', None)
     session.pop('admin_logged_in', None)
     session.pop('username', None)
     clear_site_session()

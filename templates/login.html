@@ -41,6 +41,16 @@
                 <h5 class="text-center mb-4" style="color: #1a365d; font-weight: bold;">
                     <i class="fas fa-lock"></i> Please Sign In
                 </h5>
+                {% if subtitle %}
+                <p class="text-center text-muted mb-4" style="margin-top:-10px;">{{ subtitle }}</p>
+                {% endif %}
+
+                {% if blocked_message %}
+                <div class="alert alert-warning text-center" role="alert">{{ blocked_message }}</div>
+                <a href="{{ other_login_url }}" class="btn btn-custom mb-3 text-center">
+                    <i class="fas fa-user"></i> Log in as someone else
+                </a>
+                {% else %}
 
                 <!-- Optional Flash Error Messages display -->
                 {% with messages = get_flashed_messages(with_categories=true) %}
@@ -53,7 +63,7 @@
                     {% endif %}
                 {% endwith %}
 
-                <form action="{{ url_for('login') }}" method="POST">
+                <form action="{{ form_action or url_for('login') }}" method="POST">
                     <div class="mb-3">
                         <label for="username" class="form-label text-muted fw-bold"> Username</label>
                         <div class="input-group">
@@ -78,10 +88,11 @@
                         <i class="fas fa-sign-in-alt"></i> Login
                     </button>
                 </form>
+                {% endif %}
 
                 <div class="text-center mt-3">
-                    <a href="{{ url_for('scan_landing') }}" style="text-decoration: none; color: #1a365d; font-size: 14px; font-weight: bold;">
-                        &larr; Back to Scanning Page
+                    <a href="{{ back_url or url_for('scan_landing') }}" style="text-decoration: none; color: #1a365d; font-size: 14px; font-weight: bold;">
+                        &larr; {% if back_url and '/details/' in back_url %}Back to Equipment Details{% else %}Back to Scanning Page{% endif %}
                     </a>
                 </div>
             </div>
