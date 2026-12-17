@@ -1,5 +1,6 @@
 export type RecordType = "incident" | "ncr" | "injury";
-export type RecordStatus = "Created" | "Under Investigation" | "Complete";
+export type RecordStatus = "Created" | "Under Investigation" | "Not Complete"
+ | "Complete";
 
 export interface WhyRow {
   question: string;

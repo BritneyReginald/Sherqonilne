@@ -358,7 +358,7 @@ export const InvestigationForm = ({
       <div className="flex gap-4 mt-6">
         <button
           onClick={() => {
-            onUpdateStatus("Under Investigation");
+            onUpdateStatus("Not Complete");
             onBack();
           }}
           className="bg-yellow-500 text-white px-4 py-2 rounded-lg"

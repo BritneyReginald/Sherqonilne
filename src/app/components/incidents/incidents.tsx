@@ -378,6 +378,8 @@ export default function Incidents() {
         return "bg-gray-200 text-gray-700";
       case "Under Investigation":
         return "bg-yellow-200 text-yellow-800";
+      case "Not Complete":
+        return "bg-orange-200 text-orange-800";
       case "Complete":
         return "bg-green-200 text-green-800";
       default:
@@ -390,6 +392,7 @@ export default function Incidents() {
   const underInvestigation = records.filter(
     (r) => r.status === "Under Investigation",
   ).length;
+  const notComplete = records.filter((r) => r.status === "Not Complete").length;
   const complete = records.filter((r) => r.status === "Complete").length;
 
   if (loading) {
@@ -462,7 +465,7 @@ export default function Incidents() {
             Incidents / NCR / Injuries Register
           </h1>
 
-          <div className="grid grid-cols-3 gap-4 mb-6">
+          <div className="grid grid-cols-5 gap-4 mb-6">
             <div className="p-4 rounded-xl shadow bg-white">
               <p className="text-sm text-gray-500">Total Records</p>
               <p className="text-2xl font-bold text-gray-500">{total}</p>
@@ -477,6 +480,13 @@ export default function Incidents() {
               <p className="text-sm text-gray-500">Under Investigation</p>
               <p className="text-2xl font-bold text-green-600">
                 {underInvestigation}
+              </p>
+            </div>
+
+            <div className="p-4 rounded-xl shadow bg-white">
+              <p className="text-sm text-gray-500">Not Complete</p>
+              <p className="text-2xl font-bold text-orange-500">
+                {notComplete}
               </p>
             </div>
 
